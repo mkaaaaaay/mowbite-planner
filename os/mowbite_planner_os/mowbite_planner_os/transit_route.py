@@ -585,7 +585,8 @@ def _ways_on(start: Pose2D, on: Sequence[Pose2D], room: Footprint, fits: Footpri
              radius: float, far: float, step: float):
     """The ways on from start along on (_along) in room, the centre no further out of areas than at start, (the way,
     its last pose along on, m to there): to each place, ON_STEP apart, it fits as ever (fits, the centre in space) and
-    an arc of radius away does too, or turned away there in room (the first of _turns_off)."""
+    an arc of radius away does too, or turned away there in room, AWAY_OUT further out of areas at most (the first of
+    _turns_off)."""
     out = areas.distance(Point(start.x, start.y)) + 1e-6
     poses, length, looked = _along(start, on), 0.0, 0.0
     for i in range(1, len(poses)):
@@ -601,7 +602,11 @@ def _ways_on(start: Pose2D, on: Sequence[Pose2D], room: Footprint, fits: Footpri
                 fits.all_fit(sample_arc(q.x, q.y, q.yaw, radius, side * AWAY_ARC, step)) for side in (1.0, -1.0)):
             yield poses[:i + 1], i, length
         else:
-            for off in _turns_off((q.x, q.y, q.yaw), room, fits, space, radius, far, step):
+            # (a corner of the path, not checked when driven: no further out than turning away at a start either)
+            there = _sticks_out(areas, room.body(q.x, q.y, poses[i - 1].yaw))
+            by = Footprint(polygonal(room.space.intersection(areas.buffer(there + AWAY_OUT - 2e-3, QUAD_SEGS))),
+                           room.corners)
+            for off in _turns_off((q.x, q.y, poses[i - 1].yaw), by, fits, space, radius, far, step):
                 yield join(poses[:i + 1], off), i, length
                 break
 

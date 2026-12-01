@@ -1033,6 +1033,23 @@ def test_driven_on_the_centre_no_further_out():
                                        0.3, 0.1))
 
 
+def test_turned_after_driving_on_no_further_out(monkeypatch):
+    """Turning away where the way along the poses ends (a corner of the path, no check of its own when driven) the body
+    stays in the room to drive on in and AWAY_OUT further out of the areas at most than arriving there."""
+    cfg, area = PlannerConfig(**AWAY_CFG), Polygon(AWAY_LAWN)
+    fits = Footprint(Polygon([(0, 5), (0.1, 5), (0.1, 5.1)]), cfg.body_outline)  # (fits nowhere: always turned)
+    room, seen = Footprint(area.buffer(5.0), cfg.body_outline), []
+    monkeypatch.setattr(transit_route, '_turns_off', lambda at, by, *args: seen.append((at, by)) or iter(()))
+    at = Pose2D(4.0, 0.15, 0.0)
+    assert list(transit_route._ways_on(at, transit_route.checked_on(line_on((4.0, 0.15, 0.0))), room, fits, area, area,
+                                       0.44, 0.3, 0.1)) == []
+    assert len(seen) > 20
+    for (x, y, yaw), by in seen:
+        most = sticks_out(area, cfg.body_outline, Pose2D(x, y, yaw), yaw) + transit_route.AWAY_OUT
+        assert by.fits_pose(x, y, yaw)
+        assert by.space.covers(Point(x, -most + 0.01)) and not by.space.covers(Point(x, -most - 1e-3))
+
+
 @pytest.mark.parametrize('kind', ['temporary', 'to pass', 'drawn'])
 def test_driven_on_not_into_obstacles(kind):
     """Driven on, the body keeps out of temporary obstacles (the whole of one to pass) and obstacle_margin off the
