@@ -754,8 +754,8 @@ def test_turned_away_all_along_the_recorded_loop(lawn):
         turned += 1
         with pytest.raises(PlanningError):
             plan_transit(at, (mid.x, mid.y), [lawn], [], cfg, 0.0, 0.3)
-        assert got.start_outside == 0 and (got.poses[0].x, got.poses[0].y) == at[:2]
-        assert angle_diff(got.poses[0].yaw, at[2]) > math.radians(14.0)
+        assert got.start_outside == 0 and (got.poses[0].x, got.poses[0].y) == pytest.approx(at[:2])
+        assert angle_diff(got.poses[0].yaw, at[2]) >= transit_route.LEAST_TURN - 1e-6 and got.spins[0] == 0
         deep = max(transit_route.AWAY_DEPTH, transit_route._depth(room, body(*at)))
         start = Pose2D(*at)
         most = sticks_out(area, corners, start, start.yaw) + transit_route.AWAY_OUT
@@ -1117,3 +1117,22 @@ def test_driving_on_out_of_time(monkeypatch):
     with pytest.raises(PlanningError) as got:
         drive_on(line_on())
     assert str(got.value) == str(e.value)
+
+
+def test_no_turn_too_small_to_be_one():
+    """The turns tried on the spot are LEAST_TURN at least (MowBite OS' follower steers off driving from less than 15
+    deg off its way, SPIN, unchecked), up to a half turn, that one checked both ways round."""
+    for yaw in (0.0, 2.0, -3.0):
+        turns = [angle_diff(h, yaw) for h in transit_route._headings(yaw)]
+        assert turns[0] == pytest.approx(0.0, abs=1e-9) and all(
+            b > a - 1e-9 for a, b in zip(turns, turns[1:]))
+        assert min(turns[1:]) == pytest.approx(transit_route.LEAST_TURN) and max(turns) == pytest.approx(math.pi)
+        assert len(turns) == len({round(h, 6) for h in transit_route._headings(yaw)})
+    assert transit_route.LEAST_TURN > SPIN + math.radians(3.0)
+    corners = PlannerConfig(**AWAY_CFG).body_outline
+    wide = Polygon([(-2, -2), (2, -2), (2, 2), (-2, 2)])
+    for side in (1.0, -1.0):  # (a post in the way of one of the two ways round)
+        room = Footprint(wide.difference(Point(0.0, side * 0.55).buffer(0.01)), corners)
+        for turn in (math.pi, -math.pi, math.pi - 0.05, 0.05 - math.pi):
+            assert not transit_route._sweeps(room, 0.0, 0.0, 0.0, turn)
+        assert transit_route._sweeps(room, 0.0, 0.0, 0.0, -side * math.radians(120.0))

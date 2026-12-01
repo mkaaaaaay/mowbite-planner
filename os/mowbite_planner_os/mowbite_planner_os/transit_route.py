@@ -61,6 +61,9 @@ START_DEPTH = 0.05
 ALONG = 3.0
 # the headings the way out of such a start tries turning to on the spot, this far apart
 OUT_STEP = math.radians(15.0)
+# rad, none of those turns is smaller: MowBite OS' follower turns on the spot at the start from 15 deg (corner_angle)
+# off its way on only, less it steers off driving, unchecked (some more for the heading's noise)
+LEAST_TURN = math.radians(20.0)
 # where no way leaves the start (a corner of the recorded loop): turning away on the spot (OUT_STEP apart), then
 # straight on to where an arc of turn_radius by AWAY_ARC (rad) fits as ever, at most so many ways on from there tried
 AWAY_ARC = math.radians(45.0)
@@ -244,13 +247,26 @@ def _backwards(poses: Sequence[Pose2D], last: float) -> List[Pose2D]:
     return out + [Pose2D(back[-1].x, back[-1].y, last)] if back else []
 
 
+def _headings(yaw: float) -> List[float]:
+    """The headings to try turning to on the spot from yaw, the closest first: yaw itself, LEAST_TURN either way, the
+    others OUT_STEP apart."""
+    turns = [0.0, LEAST_TURN, -LEAST_TURN] + [
+        t for k in range(1, int(round(math.pi / OUT_STEP)) + 1) for t in (k * OUT_STEP, -k * OUT_STEP)
+        if k * OUT_STEP > LEAST_TURN and t > -math.pi + 1e-9]
+    return [normalize_angle(yaw + t) for t in turns]
+
+
 def _sweeps(room: Footprint, x: float, y: float, yaw0: float, yaw1: float) -> bool:
     """Whether all the body turns over on the spot from yaw0 to yaw1, the shorter way, is in room (Footprint.fits_turn
-    without a spin_margin only looks at poses, a thin obstacle fits between two)."""
+    without a spin_margin only looks at poses, a thin obstacle fits between two); both ways round within OUT_STEP of a
+    half turn (the mower may take either)."""
     turn = normalize_angle(yaw1 - yaw0)
-    n = max(1, int(math.ceil(abs(turn) / SWEEP_STEP)))
-    at = [room.body(x, y, yaw0 + turn * k / n) for k in range(n + 1)]
-    return all(room.space.covers(union([a, b]).convex_hull) for a, b in zip(at, at[1:]))
+    for t in [turn] + [turn - math.copysign(2.0 * math.pi, turn)] * (abs(turn) > math.pi - OUT_STEP + 1e-9):
+        n = max(1, int(math.ceil(abs(t) / SWEEP_STEP)))
+        at = [room.body(x, y, yaw0 + t * k / n) for k in range(n + 1)]
+        if not all(room.space.covers(union([a, b]).convex_hull) for a, b in zip(at, at[1:])):
+            return False
+    return True
 
 
 def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Sequence[XY]], max_outside: float,
@@ -279,8 +295,7 @@ def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Se
         return loose.fits_turn(x, y, yaw0, yaw1) and _sweeps(swept, x, y, yaw0, yaw1)
 
     def straight(x: float, y: float, yaw: float) -> Optional[List[Pose2D]]:
-        turns = sorted((normalize_angle(yaw + k * OUT_STEP) for k in range(int(round(2.0 * math.pi / OUT_STEP)))),
-                       key=lambda h: angle_diff(h, yaw))
+        turns = _headings(yaw)
         for h in turns:
             check()  # (a planning stopped from outside ends here, progress.stoppable)
             if angle_diff(h, yaw) > 1e-9 and not turned(x, y, yaw, h):
@@ -428,11 +443,9 @@ def _turns_off(start: Sequence[float], room: Footprint, fits: Footprint, space: 
     most, the body in room all along, each to the first place it fits as ever (fits, the centre in space) and an arc of
     radius away does too."""
     x, y, yaw = float(start[0]), float(start[1]), normalize_angle(float(start[2]))
-    turns = sorted((k * OUT_STEP for k in range(-11, 12) if k), key=lambda t: (abs(t), t))
     given = 0
-    for turn in turns:
+    for h in _headings(yaw)[1:]:
         check()  # (a planning stopped from outside ends here, progress.stoppable)
-        h = normalize_angle(yaw + turn)
         if not _sweeps(room, x, y, yaw, h):
             continue
         for k in range(int(far / step + 1e-9) + 1):
@@ -493,7 +506,8 @@ def _off_start(start: Sequence[float], drivable, obstacles, config: Optional[Pla
                 continue
             poses = join(off, rest.poses)
             # (turning at the start at once into the way on where that begins there)
-            if rest.start_outside > 0 or not _sweeps(room, float(start[0]), float(start[1]), yaw, poses[0].yaw):
+            if rest.start_outside > 0 or angle_diff(poses[0].yaw, yaw) < LEAST_TURN - 1e-6 or \
+                    not _sweeps(room, float(start[0]), float(start[1]), yaw, poses[0].yaw):
                 continue
             spins = [i for i in range(1, len(poses)) if angle_diff(poses[i].yaw, poses[i - 1].yaw) > SPIN]
             if angle_diff(poses[0].yaw, yaw) > SPIN:
@@ -616,7 +630,8 @@ def _driven_on(start: Sequence[float], drivable, obstacles, config: Optional[Pla
             poses = join(first, rest.poses)
             # (all of the turn there, into the way on at once where that begins there)
             if rest.start_outside > 0 or not _sweeps(room, poses[last].x, poses[last].y, poses[last - 1].yaw,
-                                                     poses[last].yaw):
+                                                     poses[last].yaw) or \
+                    len(first) > last + 1 and angle_diff(poses[last].yaw, poses[last - 1].yaw) < LEAST_TURN - 0.02:
                 continue
             spins = [k for k in range(1, len(poses)) if angle_diff(poses[k].yaw, poses[k - 1].yaw) > SPIN]
             return Transit(poses, path_length(poses), spins, 0.0, rest.goal_outside, [
@@ -634,8 +649,7 @@ def _turned_away(start: Sequence[float], passing: Any, fits: Footprint, space: A
     max_outside m at most, the body out of passing's room all along (a Footprint), to the first place it fits (fits,
     the centre in space)."""
     x, y, yaw = float(start[0]), float(start[1]), normalize_angle(float(start[2]))
-    turns = sorted((normalize_angle(yaw + k * OUT_STEP) for k in range(int(round(2.0 * math.pi / OUT_STEP)))),
-                   key=lambda h: angle_diff(h, yaw))
+    turns = _headings(yaw)
     given = 0
     for h in turns:
         check()  # (a planning stopped from outside ends here, progress.stoppable)
