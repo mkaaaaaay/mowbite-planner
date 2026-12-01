@@ -473,6 +473,21 @@ def test_calib_evaluate(make, tmp_path, monkeypatch):
 
 
 @fake_only
+def test_plan_transit_turns_away(make, monkeypatch):
+    """~/plan_transit turns away where no way leaves the start (turn_off), arrives doesn't (the plans)."""
+    asked = []
+    monkeypatch.setattr(os_module, 'plan_transit', lambda *args, **kw: asked.append(kw.get('turn_off', False)) or
+                        transit_route.Transit([Pose2D(1.0, 1.0, 0.0)] * 3, 1.0, [], 0.0, 0.0, []))
+    node = make()
+    req = PlanTransit.Request()
+    req.drivable_areas = [polygon(GARDEN)]
+    req.start, req.goal = pose(1.0, 1.0, 0.0), pose(6.5, 4.0, 0.0)
+    assert node._plan_transit(req, PlanTransit.Response(), time.monotonic()).success and asked == [True]
+    gets_to = node.core.arrives(GARDEN, [BED], tron_cfg(), [], [])
+    assert gets_to(Pose2D(6.0, 1.0, 0.0), Pose2D(1.0, 1.0, 0.0)) and asked[1:] == [False]
+
+
+@fake_only
 def test_plan_transit_service(make):
     """~/plan_transit: a drive with the planner.* settings (the body, the turns) and a request's overrides on top."""
     node = make()

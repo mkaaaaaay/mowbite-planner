@@ -14,7 +14,7 @@ sys.path[:0] = [os.path.join(HERE, '..'), os.path.join(HERE, '..', '..', '..', '
 
 from mowbite_planner import PlannerConfig, PlanningError, progress  # noqa: E402
 from mowbite_planner.footprint import SPIN, Footprint  # noqa: E402
-from mowbite_planner.mathutil import Pose2D, angle_diff  # noqa: E402
+from mowbite_planner.mathutil import Pose2D, angle_diff, normalize_angle  # noqa: E402
 from mowbite_planner.planner import plan_coverage  # noqa: E402
 from mowbite_planner.space import _body_space  # noqa: E402
 from mowbite_planner_os import transit_route  # noqa: E402
@@ -702,3 +702,149 @@ def test_from_and_to_the_poses_of_a_plan():
             check(t, (0.0, 0.0, 0.0), pose, cfg, areas=[ring], obstacles=())
     print(len(plan.poses), unreachable)
     assert len(unreachable) < len(plan.poses[::4]) / 2
+
+
+AWAY_CFG = dict(robot_width=0.47, robot_front=0.6, robot_rear=0.12, turn_radius=0.44, turn_on_spot=False,
+                turn_types=['u_turn', 'bulb', 'detour'], mower_width=0.281, recorded_loop=True)
+AWAY_LAWN = [(0, 0), (9, 0), (9, 6), (0, 6)]
+# on the line by a corner (and a little past it), no way leaving there without turn_off
+AWAY_AT = {'on the line': (0.03, 0.58, -math.pi / 2), 'past it': (0.7, 6.01, math.pi - math.radians(3.0))}
+
+
+def sticks_out(area, corners, p, yaw):
+    c, s = math.cos(yaw), math.sin(yaw)
+    return max(area.distance(Point(p.x + c * x - s * y, p.y + s * x + c * y)) for x, y in corners)
+
+
+def first_stretch(body, at, poses, far):
+    """The body turning at the start into the first pose's heading, then along poses, far m."""
+    turned = normalize_angle(poses[0].yaw - at[2])
+    out, way = [body(at[0], at[1], at[2] + turned * k / 60) for k in range(61)], 0.0
+    for a, b in zip(poses, poses[1:]):
+        way += math.hypot(b.x - a.x, b.y - a.y)
+        if way > far:
+            break
+        out.append(body(b.x, b.y, b.yaw))
+    return out
+
+
+@pytest.mark.parametrize('lawn', [[(0, 0), (10, 0), (10, 7), (7, 7)],
+                                  [(0, 0), (9, 0), (9, 4), (4.5, 4), (4.5, 8), (0, 8)]], ids=['sharp', 'inner corner'])
+def test_turned_away_all_along_the_recorded_loop(lawn):
+    """With turn_off a way home from all of the recorded loop, and from nearly anywhere a little beside it, checked from
+    the start on. Where none leaves without it, turned away the body is at most AWAY_DEPTH (or as far as at the start)
+    out of where it was while the edges were recorded, AWAY_OUT more out of the area than at the start."""
+    cfg = PlannerConfig(**AWAY_CFG)
+    area, corners = Polygon(lawn), cfg.body_outline
+    body, room = Footprint(area, corners).body, transit_route.recording_room([lawn], [], cfg)
+    plan = plan_coverage(lawn, [], cfg)
+    on = [q for s in plan.segments if s.source in plan.recorded_loops for q in plan.poses[s.start:s.end + 1]]
+    mid, turned, none = area.representative_point(), 0, 0
+    for k, q in enumerate(on[::6]):
+        side, turn = ((0.0, 0.0), (0.015, 0.04), (-0.015, -0.04))[k % 3]
+        at = (q.x - side * math.sin(q.yaw), q.y + side * math.cos(q.yaw), q.yaw + turn)
+        try:
+            got = plan_transit(at, (mid.x, mid.y), [lawn], [], cfg, 0.0, 0.3, turn_off=True)
+        except PlanningError:
+            assert side, at
+            none += 1
+            continue
+        if not any('turned away' in w for w in got.warnings):
+            continue
+        turned += 1
+        with pytest.raises(PlanningError):
+            plan_transit(at, (mid.x, mid.y), [lawn], [], cfg, 0.0, 0.3)
+        assert got.start_outside == 0 and (got.poses[0].x, got.poses[0].y) == at[:2]
+        assert angle_diff(got.poses[0].yaw, at[2]) > math.radians(14.0)
+        deep = max(transit_route.AWAY_DEPTH, transit_route._depth(room, body(*at)))
+        start = Pose2D(*at)
+        most = sticks_out(area, corners, start, start.yaw) + transit_route.AWAY_OUT
+        for b in first_stretch(body, at, got.poses, 0.3):
+            assert transit_route._depth(room, b) <= deep + 2e-3, at
+            assert max(area.distance(Point(c)) for c in b.exterior.coords) <= most, at
+    assert turned >= 3 and none <= 2
+
+
+@pytest.mark.parametrize('kind', ['temporary', 'drawn'])
+@pytest.mark.parametrize('at', AWAY_AT.values(), ids=AWAY_AT.keys())
+def test_turning_away_keeps_off_obstacles(kind, at):
+    """Turning away (and straight on after) the body keeps out of temporary obstacles and obstacle_margin off the map's,
+    wherever it would get into one, within the area and past its edge: another way away, or none at all."""
+    cfg, goal = PlannerConfig(**AWAY_CFG), (4.0, 3.0)
+    body = Footprint(Polygon(AWAY_LAWN), cfg.body_outline).body
+    keep = 0.0 if kind == 'temporary' else cfg.obstacle_margin
+
+    def away(**given):
+        return plan_transit(at, goal, [AWAY_LAWN], config=cfg, max_outside=0.3, turn_off=True, **given)
+    free = away()
+    assert any('turned away' in w for w in free.warnings)
+    swept = unary_union(first_stretch(body, at, free.poses, 0.3))
+    new = swept.difference(body(*at).buffer(keep + 0.02))  # (what it gets to, clear of the body at the start)
+    ring, tried, outside = swept.exterior, 0, 0
+    for k in range(24):
+        p = ring.interpolate(k / 24, normalized=True)
+        if new.distance(p) > 1e-6:
+            continue
+        box = [(p.x + a, p.y + b) for a, b in ((-0.02, -0.02), (0.02, -0.02), (0.02, 0.02), (-0.02, 0.02))]
+        if Polygon(box).distance(body(*at)) < keep + 1e-3:
+            continue
+        tried += 1
+        outside += not Polygon(AWAY_LAWN).intersects(Polygon(box))
+        given = {'temporary': [box]} if kind == 'temporary' else {'obstacles': [box], 'bodies': ((box, 'hard'),)}
+        try:
+            got = away(**given)
+        except PlanningError:
+            continue
+        if any('turned away' in w for w in got.warnings):
+            for b in first_stretch(body, at, got.poses, 0.3):
+                assert b.intersection(Polygon(box).buffer(max(0.0, keep - 5e-3))).area < 1e-6, (p.x, p.y)
+    assert tried >= 3, (tried, outside)
+
+
+def test_room_to_turn_away():
+    """Past the areas' edges AWAY_DEPTH out of where the body was while they were recorded, none of it in an obstacle's
+    margin or a temporary one lying there; not past the line of an area drawn, nor with edges hard; none where the body
+    is over START_DEPTH out at the start or where it isn't clear of an obstacle there."""
+    cfg = PlannerConfig(**AWAY_CFG)
+    fits = Footprint(Polygon(AWAY_LAWN), cfg.body_outline)
+    at, edge = (4.0, 0.0, 0.0), 0.235
+
+    def room(at=at, cfg=cfg, obstacles=(), bodies=(), temporary=()):
+        got = transit_route._away_room(at, [AWAY_LAWN], list(obstacles), cfg, fits, bodies, [None] * len(obstacles),
+                                       list(temporary), {})
+        return got and got.space
+    depth = transit_route.AWAY_DEPTH
+    free = room()
+    assert free.covers(Point(4.2, -edge - depth + 2e-3)) and not free.covers(Point(4.2, -edge - depth - 0.01))
+    box = [(5.0, -0.6), (5.2, -0.6), (5.2, -edge), (5.0, -edge)]
+    inside = Polygon(box).buffer(-1e-3)
+    assert free.intersects(inside)
+    for given in ({'temporary': [box]}, {'obstacles': [box], 'bodies': ((box, 'hard'),)}):
+        assert not room(**given).intersects(inside), given
+    assert room(at=(4.0, -0.1, 0.0)) is None
+    near = [(4.0, 0.2), (4.1, 0.2), (4.1, 0.5), (4.0, 0.5)]
+    assert room(temporary=[near]) is None and room(obstacles=[near], bodies=((near, 'hard'),)) is None
+    for given in ({'bodies': ((AWAY_LAWN, 'hard'),)}, {'bodies': ((AWAY_LAWN, 'centre'),)},
+                  {'cfg': dataclasses.replace(cfg, edges='hard')}):
+        assert room(**given) is None
+        assert room(at=(4.0, 0.3, 0.0), **given).within(Polygon(AWAY_LAWN).buffer(1e-9)), given
+
+
+def test_turning_away_out_of_time(monkeypatch):
+    """No time left turning away: the first answer (no way leaves the start), not SEARCH_LIMIT; with the first search
+    out of time that as ever."""
+    cfg = PlannerConfig(**AWAY_CFG)
+
+    def away():
+        return plan_transit(AWAY_AT['on the line'], (4.0, 3.0), [AWAY_LAWN], config=cfg, max_outside=0.3, turn_off=True)
+    assert any('turned away' in w for w in away().warnings)
+
+    def stopped(*args, **kw):
+        raise progress.Stopped()
+        yield
+    monkeypatch.setattr(transit_route, '_turns_off', stopped)
+    with pytest.raises(PlanningError, match='no way leaves the start'):
+        away()
+    monkeypatch.setattr(transit_route, '_plan_transit', lambda *args, **kw: next(stopped()))
+    with pytest.raises(progress.Stopped):
+        away()

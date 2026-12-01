@@ -697,7 +697,7 @@ class OsNode(base.MowbitePlannerNode):
             with stoppable(lambda: 0.0 < limit <= time.monotonic() - began):
                 transit = plan_transit(start, goal, drivable, obstacles, cfg, float(request.goal_straight_length),
                                        max_outside, margins=margins, temporary=temporary, passing=passing,
-                                       **({'bodies': bodies} if bodies else {}))
+                                       turn_off=True, **({'bodies': bodies} if bodies else {}))
         except Stopped:
             return no('SEARCH_LIMIT', base.with_warnings(
                 f'planning the transit failed: no way found in {limit:g} s (transit_search_limit)', warnings))
