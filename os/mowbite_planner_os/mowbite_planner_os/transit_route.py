@@ -23,7 +23,7 @@ from shapely.ops import nearest_points
 from mowbite_planner.config import RECORDED_SLACK, XY, PlannerConfig, PlanningError
 from mowbite_planner.drive import Drive
 from mowbite_planner.footprint import SPIN, Footprint
-from mowbite_planner.geometry import QUAD_SEGS, clean_polygon, inset, polygonal, polygons, union
+from mowbite_planner.geometry import QUAD_SEGS, clean_polygon, inset, joined, polygonal, polygons, union
 from mowbite_planner.maneuvers import (closest_on_polyline, dubins, join, path_length, same_position, sample_arc,
                                        sample_straight)
 from mowbite_planner.mathutil import Pose2D, angle_diff, normalize_angle
@@ -128,7 +128,7 @@ def centre_space(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Seque
     sideways driving straight (and its Footprint there, see plan_transit), without it half the mower_width off the
     obstacles (and None). margins: each obstacle's own (None: obstacle_margin); temporary: temporary obstacles, hard
     lines with no margin (taken off the map's body space as it's kept). Raises PlanningError where that's nowhere."""
-    areas = union(clean_polygon(d) for d in drivable)
+    areas = joined([clean_polygon(d) for d in drivable])
     if areas.is_empty:
         raise PlanningError('no drivable areas', word='BAD_REQUEST')
     footprint: Optional[Footprint] = None

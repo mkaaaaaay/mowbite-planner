@@ -49,6 +49,7 @@ from mowbite_planner.space import _rows  # noqa: E402
 from mowbite_planner.swaths import Swath, body_ends  # noqa: E402
 from mowbite_planner.footprint import Footprint  # noqa: E402
 from mowbite_planner.geometry import polygons, union  # noqa: E402
+from mowbite_planner import geometry  # noqa: E402
 from mowbite_planner.report import LEFT_SHOWN, check_plan, drive_time, track_mowed  # noqa: E402
 from mowbite_planner.transit import TransitPlanner  # noqa: E402
 from planrules import check_invariants  # noqa: E402
@@ -1394,6 +1395,28 @@ def test_drawn_rings():
     loop = plan_coverage(lawn, [], cfg.with_overrides({'recorded_loop': True}), bodies=((lawn, 'centre'),))
     assert 'recorded_loop ignored: the area is drawn, not recorded by driving along it' in loop.warnings
     assert loop.recorded_loops == ()
+
+
+def test_slivers_between_drawn_areas():
+    """Two drawn areas meant to meet, the zone's edge straight lines along the lawn's: the holes between them no wider
+    than JOIN_GAP are theirs (the body may go over them, Tron 28.11.), a wider one, one of a single area and a gap
+    open to the outside stay as they are."""
+    lawn = rect(0, 0, 6, 4)
+
+    def zone(out):  # (its left edge 2 cm into the lawn at its ends, out past the lawn's edge in between)
+        return [(5.98, 0.5), (6 + out, 1.5), (6 + out, 2.5), (5.98, 3.5), (8, 3.5), (8, 0.5)]
+
+    near, far = Polygon(zone(0.02)), Polygon(zone(0.07))
+    assert len(union([Polygon(lawn), near]).interiors) == 1 and not geometry.joined([Polygon(lawn), near]).interiors
+    assert geometry.joined([Polygon(lawn), far]).equals(union([Polygon(lawn), far]))
+    holed = Polygon(lawn, [rect(2, 2, 2.02, 2.5)])
+    assert geometry.joined([holed]).equals(holed)
+    apart = [Polygon(rect(0, 0, 2, 2)), Polygon(rect(2.02, 0, 4, 2))]
+    assert geometry.joined(apart).equals(union(apart))
+    cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.0, perimeter_passes=2))
+    spaces = [plan_coverage(lawn, [], cfg, start=(1, 1, 0.0), drivable=[z],
+                            bodies=((lawn, 'hard'), (z, 'hard'))).body_space for z in (zone(0.02), zone(0.07))]
+    assert spaces[0].contains(Point(6.01, 2.0)) and not spaces[1].contains(Point(6.05, 2.0))
 
 
 def test_robot_outline_settings():

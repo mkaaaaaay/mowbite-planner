@@ -26,6 +26,29 @@ JOIN_MITRE = 2
 QUAD_SEGS = 9
 
 
+# m, the widest gap between areas closed round by two of them or more that's taken as part of them (joined): drawn
+# areas meant to meet leave such slivers (a straight line along a curved edge); the body may go over them
+JOIN_GAP = 0.05
+
+
+def joined(polys: Sequence) -> object:
+    """The union of areas (valid polygons) with its holes that are no wider than JOIN_GAP and that two of the areas or
+    more close round filled; nothing else of it changed (an edge to the outside nor an obstacle)."""
+    polys = [p for p in polys if p is not None and not p.is_empty]
+    whole = union(polys)
+    parts, filled = [], False
+    for part in polygons(whole):
+        kept = []
+        for ring in part.interiors:
+            hole = Polygon(ring)
+            if hole.buffer(-JOIN_GAP / 2).is_empty and sum(p.distance(hole) <= 1e-9 for p in polys) >= 2:
+                filled = True
+            else:
+                kept.append(ring)
+        parts.append(Polygon(part.exterior, kept))
+    return union(parts) if filled else whole
+
+
 def polygons(geom) -> Iterator[Polygon]:
     """The polygons in any geometry (Polygon, MultiPolygon, GeometryCollection), empty ones skipped, by their lower
     left corner (minx, miny): the same order whatever order GEOS gives them in."""

@@ -13,7 +13,8 @@ from .config import (_BODY_SPACE, _BODY_SPACES, _KEPT_LOCK, DRAWN_CENTRE, DRAWN_
                      ON_EDGE, RECORDED_KEEP, RECORDED_MITRE, RECORDED_OFF, RECORDED_SLACK, XY, PlannerConfig,
                      PlanningError, _keep)
 from .footprint import TURN_STEP, Blade, Footprint
-from .geometry import JOIN_MITRE, QUAD_SEGS, clean_polygon, inset, polygonal, polygons, rings, subtract, union
+from .geometry import (JOIN_MITRE, QUAD_SEGS, clean_polygon, inset, joined, polygonal, polygons, rings, subtract,
+                       union)
 from .mathutil import normalize_angle
 
 
@@ -84,7 +85,7 @@ def _edge_gaps(area, drivable: Sequence[Sequence[Sequence[float]]], shapes: List
     on the edge: a bed moved a little off the edge doesn't take the outermost loop through a slot by it. Also where it
     comes closer to the edge than the loops' centres keep off both (no way between them then): the wedges either side
     of where it does are such slots, the loops would run into them. walls: each one's, wall: the edge's, see _walls."""
-    reach = union([area] + [clean_polygon(d) for d in drivable])
+    reach = joined([area] + [clean_polygon(d) for d in drivable])
     beyond = reach.buffer(1.0, QUAD_SEGS).difference(reach)
     ys = [y for _, y in cfg.body_outline]
     gaps = []
@@ -178,7 +179,7 @@ def _body_space(outlines: List[Sequence[Sequence[float]]], away_from: List[Seque
         with _KEPT_LOCK:
             space = _BODY_SPACES.get(shared)
         if space is None:
-            outer = union([clean_polygon(o) for o in outlines] +
+            outer = union([joined([clean_polygon(o) for o in outlines])] +
                           ([] if hard else [_driven(*_bands(outlines, out_bodies, cfg.body_outline))]))
             band = None if hard else _driven(*_bands(away_from, away_bodies, cfg.body_outline))
             inner = []
@@ -430,7 +431,7 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
             drive_space = polygonal(drive_space.difference(unmowed_space.buffer(half, QUAD_SEGS)))
 
     transit_space = robot_space if cfg.body else drive_space
-    extra_space = union(clean_polygon(d) for d in drivable)
+    extra_space = joined([clean_polygon(d) for d in drivable])
     if not extra_space.is_empty:
         # drivable areas are recorded like outlines, the mower's centre may go anywhere in them, but not
         # closer to an obstacle (or an area to keep out of) than in the mowing area

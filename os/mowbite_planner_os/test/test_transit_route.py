@@ -285,6 +285,23 @@ def test_start_by_a_temporary_obstacle():
     assert out.all_fit(t.poses) and t.start_outside == 0.0
 
 
+def test_through_slivers_between_drawn_areas():
+    """Drawn areas meant to meet (hard edges, the zone's edge straight lines along the lawn's): through a sliver
+    between them no wider than JOIN_GAP as if there were none, not through a wider one (Tron 28.11.)."""
+    lawn = [(0, 0), (6, 0), (6, 4), (0, 4)]
+    cfg = PlannerConfig(robot_width=0.47, robot_front=0.6, robot_rear=0.12, turn_radius=0.44)
+    for out, through in ((0.02, True), (0.07, False)):
+        zone = [(5.99, 1.0), (6 + out, 1.25), (6 + out, 1.75), (5.99, 2.0), (8, 2.0), (8, 1.0)]
+        try:
+            plan_transit((3, 2, 0.0), (7.3, 1.5, 0.0), [lawn, zone], [], cfg, 0.0, 0.3,
+                         bodies=((lawn, 'hard'), (zone, 'hard')))
+            got = True
+        except PlanningError as e:
+            assert str(e).startswith('no way from')
+            got = False
+        assert got == through, out
+
+
 def test_turned_away_from_a_temporary_obstacle():
     # stopped right ahead of one, the body can't turn round clear of it: turned away on the spot with the body out of
     # the smaller one to pass, then on from where it's clear of it; without that, or too close for that: no way
