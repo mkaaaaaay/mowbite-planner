@@ -336,7 +336,7 @@ class Space:
     off: float  # m the centre is further in (blade_offset)
     unmowed: object = None  # the areas not to mow next to it, the blade keeps off them (None: none)
     recorded: Optional[Recorded] = None  # recorded_loop: the recorded loop
-    recorded_off: str = ''  # why there's none though recorded_loop is set
+    recorded_off: str = ''  # why there's none though recorded_loop is set ('' for a drawn area too)
 
 
 def margins_of(boundary, obstacles, drivable, keep_out, reach_over, margins: Sequence[Optional[float]],
@@ -443,7 +443,7 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
     recorded, why = None, cfg.recorded_off
     if cfg.recorded_loop and not why:
         if drawn_ring(bodies, boundary):
-            why = 'the area is drawn, not recorded by driving along it'
+            pass  # (not recorded by driving along it: none there, which the warnings don't say, mkay 01.12.)
         elif recorded_larger(boundary, cfg, bodies):
             why = 'the mower is larger than the one the area was recorded with'
         else:

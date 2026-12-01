@@ -19,9 +19,9 @@ robot, the node mowbite_planner (executable mowbite_planner_os_node).
   - an area's recorded_body (the body it was recorded with, see mowbite_planner's mapfile.recorded_body): the plans and
     the ways (~/plan_transit, arrives) take where the body was while recording from that one, a ring of a request
     found in the map by its outline. planner.plan's body_hints: missing for the areas recorded without one too.
-    recorded_loop on every area not drawn (mkay 01.12.: always), one without recorded_body taken as recorded with this
-    mower (a drawn one never, the planner leaves it out there and says so), and not where no way gets to all of the plan
-    with it (arrives): planned without it then.
+    recorded_loop (off by default) may be set for every area not drawn, one without recorded_body taken as recorded
+    with this mower; a drawn one is planned without it, not said in the warnings. Where no way gets to all of the plan
+    with it (arrives) an area is planned without it too, said there.
   - mowbite_logic's events (STATE, JOB_COMPLETE, JOB_RESET) from bridge/publish (events/json): angle_increment,
     perimeter_direction random, finished_mows, the finished mow's planner.drive and timing. The planning's progress
     (mowbite/planner/progress) out on bridge/publish, as api/planner.schema.json says (the planner's part of MowBite OS'

@@ -1393,8 +1393,7 @@ def test_drawn_rings():
     assert plain.body_space.contains(ahead) != plain.body_space.contains(below)
     assert plain.body_space.difference(centre.body_space).area < 1e-6 and check_plan(centre)['body_out'] == []
     loop = plan_coverage(lawn, [], cfg.with_overrides({'recorded_loop': True}), bodies=((lawn, 'centre'),))
-    assert 'recorded_loop ignored: the area is drawn, not recorded by driving along it' in loop.warnings
-    assert loop.recorded_loops == ()
+    assert loop.recorded_loops == () and not [w for w in loop.warnings if 'recorded_loop' in w]
 
 
 def test_slivers_between_drawn_areas():

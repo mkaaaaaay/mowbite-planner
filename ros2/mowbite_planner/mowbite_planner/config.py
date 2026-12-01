@@ -362,7 +362,7 @@ class PlannerConfig:
     # off that; where it doesn't fit so the loop runs further in or leaves that piece out. Only with the body checked,
     # edges recorded, blade_offset 0, loops along the outline and not fill_pattern concentric, and not for a mower
     # larger than the one the area was recorded with (the map's recorded_body): planned without it then, said in the
-    # warnings (recorded_off)
+    # warnings (recorded_off). Nor for a drawn area, not said
     recorded_loop: bool = False
     recorded_loop_margin: float = 0.03
 

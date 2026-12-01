@@ -138,7 +138,8 @@ A few worth knowing:
   Only with the body set, `edges: recorded`, `blade_offset` 0, loops along the outline and not `fill_pattern:
   concentric`, and not for a mower larger than the one the area was recorded with (the map's `recorded_body`):
   else the area is planned without it, the plan's `warnings` say why (`recorded_loop ignored: ...`) and
-  `planner.settings` says `ignored` with why. Only for areas recorded by driving along their edge, not for drawn ones.
+  `planner.settings` says `ignored` with why. Only for areas recorded by driving along their edge: drawn ones are
+  planned without it too, with no warning about that.
 - `lane_spacing_mode: auto`: the planner picks the lane spacing, `perimeter_passes: -1` the number of loops.
 - `lane_overlap_limit`: on the lanes and the turns between them the mower gets no further out than the lanes reach
   (`lane_overlap_passes`, OpenMower's `outline_overlap_count`), so it keeps further off the edge there. Without it
