@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points
 
-from mowbite_planner.config import RECORDED_SLACK, XY, PlannerConfig, PlanningError
+from mowbite_planner.config import DRAWN_HARD, RECORDED_SLACK, XY, PlannerConfig, PlanningError
 from mowbite_planner.drive import Drive
 from mowbite_planner.footprint import SPIN, Footprint
 from mowbite_planner.geometry import QUAD_SEGS, clean_polygon, inset, joined, polygonal, polygons, union
@@ -29,7 +29,7 @@ from mowbite_planner.maneuvers import (closest_on_polyline, dubins, join, path_l
 from mowbite_planner.mathutil import Pose2D, angle_diff, normalize_angle
 from mowbite_planner.planner import _turning
 from mowbite_planner.progress import check
-from mowbite_planner.space import _body_space, _check_coordinates, margins_of
+from mowbite_planner.space import _body_space, _check_coordinates, drawn_ring, margins_of
 from mowbite_planner.transit import TransitPlanner
 
 # m, how far the start or the goal may lie outside of where the body fits by default
@@ -171,11 +171,20 @@ def _room(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Sequence[Seq
 def recording_room(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Sequence[Sequence[Sequence[float]]],
                    cfg: PlannerConfig, bodies=(), temporary: Sequence[Sequence[Sequence[float]]] = ()) -> Any:
     """Where the body was while the edges were recorded (space._body_space with no margins, RECORDED_SLACK past the
-    real edges: on the line the body touches its edge): the room of a way out of a start or goal closer to an edge
-    than its margins (leave_edge)."""
+    real edges: on the line the body touches its edge; none past an obstacle that's a hard line, nobody drove there):
+    the room of a way out of a start or goal closer to an edge than its margins (leave_edge)."""
     loose = dataclasses.replace(cfg, edge_margin=-RECORDED_SLACK)
-    room = _body_space(list(drivable), list(obstacles), [-RECORDED_SLACK] * len(obstacles), loose, bodies=bodies)[0]
+    slack = [0.0 if cfg.edges == 'hard' or drawn_ring(bodies, o) == DRAWN_HARD else -RECORDED_SLACK for o in obstacles]
+    room = _body_space(list(drivable), list(obstacles), slack, loose, bodies=bodies)[0]
     return polygonal(room.difference(union(temporary_polygons(temporary)))) if temporary else room
+
+
+def loose_room(edges: Any, room: Any, off: Any, deep: float) -> Any:
+    """room (recording_room's, edges: the one without obstacles) and deep m more past the areas' edges only: there off
+    (the obstacles and the temporary ones) is left out, so nothing of them is in it."""
+    if deep <= 0:
+        return room
+    return polygonal(union([room, edges.buffer(deep + 1e-4, QUAD_SEGS).difference(union([edges, off]))]))
 
 
 def _said(why: str) -> str:
@@ -203,18 +212,24 @@ def _backwards(poses: Sequence[Pose2D], last: float) -> List[Pose2D]:
 
 
 def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Sequence[XY]], max_outside: float,
-               step: float) -> Tuple[Optional[List[Pose2D]], str]:
+               step: float, edges: Any = None, off: Any = None) -> Tuple[Optional[List[Pose2D]], str]:
     """(the poses from at to where the body fits as ever, clear: the last one, ''), or (None, why not): for a start
-    closer to an edge than its margins, the body staying where it was while the edges were recorded (room; at most as
-    deep out of it as at at, START_DEPTH at most), turning on the spot without spin_margin. On the spot turning
-    (OUT_STEP apart, the closest to its heading first) then straight on, max_outside m at most (as far as the body
-    fits as ever from where it first does); where none of those fits, first along the line of rings closest to at (the
-    way at faces along it, as far beside it as at), ALONG m at most, from each of its points so. fits: the body's
-    Footprint of the ways (room no matter, its corners)."""
-    deep = _depth(room, fits.body(at.x, at.y, at.yaw))
+    closer to an edge than its margins, the body staying where it was while the edges were recorded (room; past the
+    areas' edges at most as deep out of it as at at, START_DEPTH at most, never into an obstacle or a temporary one:
+    edges, off: see loose_room, room has none of them without), turning on the spot without spin_margin. On the spot
+    turning (OUT_STEP apart, the closest to its heading first) then straight on, max_outside m at most (as far as
+    the body fits as ever from where it first does); where none of those fits, first along the line of rings closest
+    to at (the way at faces along it, as far beside it as at), ALONG m at most, from each of its points so. fits:
+    the body's Footprint of the ways (room no matter, its corners)."""
+    body, edges = fits.body(at.x, at.y, at.yaw), room if edges is None else edges
+    deep = _depth(edges, body)
     if deep > START_DEPTH:
-        return None, f'the body is {deep:.2f} m inside an obstacle or past an edge of the map'
-    loose = Footprint(room.buffer(deep + 1e-4, QUAD_SEGS) if deep > 0 else room, fits.corners)
+        return None, f'the body is {_depth(room, body):.2f} m inside an obstacle or past an edge of the map'
+    loose = Footprint(loose_room(edges, room, Polygon() if off is None else off, deep), fits.corners)
+    if not loose.fits_pose(at.x, at.y, at.yaw):
+        into = _depth(loose.space, body)  # (0 where the obstacle is narrower than the body there: no number then)
+        much = f'{into:.2f} m ' if into >= 0.01 else ''
+        return None, f'the body is {much}inside an obstacle or past an edge of the map'
 
     def straight(x: float, y: float, yaw: float) -> Optional[List[Pose2D]]:
         turns = sorted((normalize_angle(yaw + k * OUT_STEP) for k in range(int(round(2.0 * math.pi / OUT_STEP)))),
@@ -465,7 +480,11 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
                           f'lies where the body sticks out of the drivable areas, {what} too') + \
                 f' (max_outside {max_outside} m)'
         if 'recorded' not in planners:
-            planners['recorded'] = recording_room(drivable, obstacles, cfg, bodies, temporary)
+            planners['recorded'] = (
+                recording_room(drivable, obstacles, cfg, bodies, temporary),
+                recording_room(drivable, [], cfg, bodies),
+                union([clean_polygon(o) for o in obstacles] + temporary_polygons(temporary)))
+        room, edges, off = planners['recorded']
         fits = footprint if not goal else \
             Footprint(footprint.space, tuple((-x, -y) for x, y in footprint.corners), footprint.spin_margin)
         if goal:
@@ -474,7 +493,7 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
         def test(p: XY, yaw: float) -> bool:
             return transit.is_free([p]) and fits.fits_pose(p[0], p[1], yaw)
         rings = [[(float(p[0]), float(p[1])) for p in r] for r in list(drivable) + list(obstacles) + list(temporary)]
-        got, why = leave_edge(at, planners['recorded'], fits, test, rings, max_outside, step)
+        got, why = leave_edge(at, room, fits, test, rings, max_outside, step, edges, off)
         if got is None:
             if why.startswith('the body is'):
                 return None, f'{why}, no way out is planned from there'

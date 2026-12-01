@@ -1,5 +1,6 @@
 """Tests of plan_transit (the node's ~/plan_transit) without ROS."""
 
+import dataclasses
 import math
 import os
 import sys
@@ -219,6 +220,58 @@ def test_goal_on_a_recorded_line():
     cfg = PlannerConfig(**dict(TRON, **even))
     room = Footprint(transit_route.recording_room(AREAS, [BED], cfg).buffer(1e-3), cfg.body_outline)
     assert room.all_fit(t.poses) and t.goal_outside == 0.0
+
+
+@pytest.mark.parametrize('end', ['start', 'goal'])
+@pytest.mark.parametrize('kind', ['temporary', 'drawn', 'recorded'])
+def test_by_an_edge_never_into_an_obstacle(monkeypatch, kind, end):
+    """At a start or goal a little past an edge, how deep the body is past it isn't let into an obstacle too: the room
+    of the way out there (leave_edge's) has nothing of a temporary obstacle or one drawn (hard) in it, of one recorded
+    nothing past its real edge but RECORDED_SLACK."""
+    lawn, box = [(0, 0), (12, 0), (12, 8), (0, 8)], [(6.3, 0.6), (7.9, 0.6), (7.9, 2.2), (6.3, 2.2)]
+    cfg = PlannerConfig(robot_width=0.47, robot_front=0.6, robot_rear=0.12, turn_radius=0.44, turn_on_spot=False)
+    given, real, slack = {'obstacles': [box]}, Polygon(box), 1e-6
+    if kind == 'temporary':
+        given = {'temporary': [box]}
+    elif kind == 'drawn':
+        given['bodies'] = ((box, 'hard'),)
+    else:
+        real, slack = Polygon(lawn).difference(_body_space([lawn], [box], [0.0], dataclasses.replace(
+            cfg, edge_margin=0.0))[0]).intersection(Polygon(box)), transit_route.RECORDED_SLACK + 1e-3
+    assert real.area > 0.1
+    rooms, calls, leave = [], [], transit_route.leave_edge
+
+    class Seen(Footprint):
+        def __init__(self, space, *args, **kw):
+            rooms.append(space)
+            Footprint.__init__(self, space, *args, **kw)
+
+    def spy(*args, **kw):
+        rooms.clear()
+        got = leave(*args, **kw)
+        calls.append(list(rooms))
+        return got
+    monkeypatch.setattr(transit_route, 'Footprint', Seen)
+    monkeypatch.setattr(transit_route, 'leave_edge', spy)
+    at, other = (5.5, -0.04, 0.0), (3.0, 4.0, 0.0)
+    try:
+        plan_transit(*((at, other) if end == 'start' else (other, at)), [lawn], config=cfg, max_outside=0.3, **given)
+    except PlanningError:
+        pass
+    assert calls and calls[-1]
+    for room in calls[-1]:
+        assert room.intersection(real.buffer(-slack)).area < 1e-9
+        assert not room.covers(Point(5.5, -0.3)) and room.covers(Point(5.5, -0.27))  # (past the edge as before)
+
+
+def test_in_an_obstacle_by_an_edge_no_way_out():
+    """The body a little in a temporary obstacle or over the line of one drawn (hard): no way out of there, said."""
+    lawn, box = [(0, 0), (12, 0), (12, 8), (0, 8)], [(6.08, 3.8), (6.4, 3.8), (6.4, 4.2), (6.08, 4.2)]
+    cfg = PlannerConfig(robot_width=0.47, robot_front=0.6, robot_rear=0.12, turn_radius=0.44, turn_on_spot=False)
+    for given in ({'temporary': [box]}, {'obstacles': [box], 'bodies': ((box, 'hard'),)}):
+        with pytest.raises(PlanningError, match='the body is inside an obstacle or past an edge of the map') as e:
+            plan_transit((5.5, 4.0, 0.0), (3.0, 4.0), [lawn], config=cfg, max_outside=0.3, **given)
+        assert e.value.word == 'START_OUTSIDE'
 
 
 def test_leave_edge_at_a_slant():
