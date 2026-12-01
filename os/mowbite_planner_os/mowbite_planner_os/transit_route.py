@@ -373,22 +373,23 @@ def _sticks_out(areas: Any, body: Polygon) -> float:
 
 
 def _away_room(start: Sequence[float], drivable, obstacles, cfg: PlannerConfig, fits: Footprint, bodies, margins,
-               temporary, kept: Dict[Any, Any]) -> Optional[Footprint]:
+               temporary, kept: Dict[Any, Any], keep: float = 0.0) -> Optional[Footprint]:
     """The body's Footprint in the room to turn away in at start (_turns_off), None where it isn't in it there: where
     the body was while the edges were recorded (recorded_space, all of the obstacles' margins kept off), less the
-    temporary obstacles; past the areas' edges AWAY_DEPTH out of there, or as deep as at the start (START_DEPTH at
-    most), at most AWAY_OUT further out of the areas than there, and not at all past the line of one drawn (with
-    edges hard any)."""
+    temporary obstacles and keep m round them; past the areas' edges AWAY_DEPTH out of there, or as deep as at the
+    start (START_DEPTH at most), at most AWAY_OUT further out of the areas than there, and not at all past the line of
+    one drawn (with edges hard any)."""
     if 'away' not in kept:
         margin_of, rings = _margins(obstacles, margins, cfg), list(drivable)
         areas = joined([clean_polygon(d) for d in rings])
         kept['away'] = (
             recorded_space(rings, [], [], cfg, bodies), recorded_space(rings, list(obstacles), margin_of, cfg, bodies),
             union([clean_polygon(o).buffer(max(0.0, m), QUAD_SEGS) for o, m in zip(obstacles, margin_of)]),
-            union(temporary_polygons(temporary)), areas,
+            areas,
             union([clean_polygon(d).boundary.buffer(1.0, QUAD_SEGS) for d in rings
                    if cfg.edges == 'hard' or drawn_ring(bodies, d)]).difference(areas))
-    edges, room, blocked, seen, areas, hard = kept['away']
+    edges, room, blocked, areas, hard = kept['away']
+    seen = union(temporary_polygons(temporary)).buffer(keep, QUAD_SEGS)
     x, y, yaw = float(start[0]), float(start[1]), normalize_angle(float(start[2]))
     body = fits.body(x, y, yaw)
     deep = _depth(edges, body)
@@ -445,13 +446,24 @@ def _leaving(start: Sequence[float], goal: Sequence[float], drivable: Sequence[S
         if not turn_off:
             raise
         first = e
+    got = _off_start(start, drivable, obstacles, config, max_outside, bodies, margins, temporary, (), way)
+    if got is None:
+        raise first
+    return got
+
+
+def _off_start(start: Sequence[float], drivable, obstacles, config: Optional[PlannerConfig], max_outside: float, bodies,
+               margins, temporary, passing, way) -> Optional[Transit]:
+    """The way turned away first on the spot (_turns_off in _away_room), then on from there as ever (way(from)), said;
+    None where there's none or the time for it is up (Stopped). passing: the body out of these and spin_margin off them
+    till it's out of the temporary obstacles (as _turned_away has it), instead of out of those all along."""
     try:
         cfg = _turning(config or PlannerConfig())
         space, fits, kept = _room(drivable, obstacles, cfg, bodies, margins, temporary)
-        room = None if fits is None else _away_room(start, drivable, obstacles, cfg, fits, bodies, margins, temporary,
-                                                    kept)
+        room = None if fits is None else _away_room(start, drivable, obstacles, cfg, fits, bodies, margins,
+                                                    passing or temporary, kept, cfg.spin_margin if passing else 0.0)
         if room is None:
-            raise first
+            return None
         yaw = normalize_angle(float(start[2]))
         for off in _turns_off(start, room, fits, space, cfg.turn_radius, max_outside, cfg.waypoint_spacing):
             q = off[-1]
@@ -463,18 +475,18 @@ def _leaving(start: Sequence[float], goal: Sequence[float], drivable: Sequence[S
                 continue
             poses = join(off, rest.poses)
             # (turning at the start at once into the way on where that begins there)
-            if rest.start_outside > 0 or not _sweeps(room, float(start[0]), float(start[1]), yaw,
-                                                     poses[0].yaw):
+            if rest.start_outside > 0 or not _sweeps(room, float(start[0]), float(start[1]), yaw, poses[0].yaw):
                 continue
             spins = [i for i in range(1, len(poses)) if angle_diff(poses[i].yaw, poses[i - 1].yaw) > SPIN]
             if angle_diff(poses[0].yaw, yaw) > SPIN:
                 spins.insert(0, 0)
             return Transit(poses, path_length(poses), spins, 0.0, rest.goal_outside, [
                 f'no way leaves the start, turned away by {math.degrees(angle_diff(q.yaw, yaw)):.0f} deg first, the '
-                'body where it was while the edges were recorded', *rest.warnings])
+                'body where it was while the edges were recorded' + (
+                    ', out of the temporary obstacles to pass' if passing else ''), *rest.warnings])
     except Stopped:
         pass
-    raise first
+    return None
 
 
 def _turned_away(start: Sequence[float], passing: Any, fits: Footprint, space: Any, max_outside: float,
@@ -552,6 +564,12 @@ def plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Sequen
         return Transit(poses, path_length(poses), spins, rest.start_outside, rest.goal_outside, [
             f'the start lies closer to a temporary obstacle than its clearance, {path_length(out):.2f} m from it with '
             'the body out of the ones to pass', *rest.warnings])
+    if turn_off:  # (by an edge: no room for its margins there)
+        got = _off_start(start, drivable, obstacles, config, max_outside, bodies, margins, temporary, passing,
+                         lambda at: _plan_transit(at, goal, drivable, obstacles, config, goal_straight, max_outside,
+                                                  bodies, margins, temporary))
+        if got is not None:
+            return got
     raise first
 
 

@@ -870,3 +870,38 @@ def test_out_of_the_edge_turns_clear_of_thin_obstacles():
             hit.append(k)
     assert hit == []
     assert transit_route.leave_edge(at, wide, fits, lambda q, yaw: 0.4 < yaw < 0.7, [], 0.3, 0.1)[0] is not None
+
+
+@pytest.mark.parametrize('at', [(4.0, 0.03, 0.0), (8.97, 3.0, math.pi / 2), (8.4, 0.03, 0.0)],
+                         ids=['along an edge', 'along another', 'before a corner'])
+def test_turned_away_by_the_edge_from_a_circle_ahead(at):
+    """By an edge, right ahead of a temporary obstacle to pass (a bumper hit: the body in the temporary one, clear of
+    the turn round by the one to pass): turned away, the body spin_margin off the one to pass all along and out of the
+    temporary one from where the way goes on; none without turn_off, nor where the body is closer to the one to pass."""
+    cfg, inner = PlannerConfig(**AWAY_CFG), 0.2
+    fits = Footprint(Polygon(AWAY_LAWN), cfg.body_outline)
+    room = transit_route.recording_room([AWAY_LAWN], [], cfg)
+
+    def circles(gap):
+        far = fits.reach + gap + inner
+        c = Point(at[0] + far * math.cos(at[2]), at[1] + far * math.sin(at[2]))
+        return [list(c.buffer(r, 8).exterior.coords)[:-1] for r in (inner + 0.3, inner)]
+
+    def away(gap, **kw):
+        outer, small = circles(gap)
+        return plan_transit(at, (4.0, 3.0), [AWAY_LAWN], config=cfg, max_outside=0.3, temporary=[outer],
+                            passing=[small], **kw)
+    with pytest.raises(PlanningError):
+        away(0.08)
+    for gap in (0.0, cfg.spin_margin - 0.01, -0.1):
+        with pytest.raises(PlanningError):
+            away(gap, turn_off=True)
+    got = away(0.08, turn_off=True)
+    assert any('turned away' in w for w in got.warnings) and got.start_outside == 0
+    outer, small = (Polygon(c) for c in circles(0.08))
+    assert fits.body(*at).intersects(outer)
+    bodies = first_stretch(fits.body, at, got.poses, 100.0)
+    assert min(b.distance(small) for b in bodies) >= cfg.spin_margin - 2e-3
+    last = max(i for i, b in enumerate(bodies) if b.intersection(outer).area > 1e-6)
+    assert last <= 60 + int(0.3 / cfg.waypoint_spacing) + 1
+    assert all(transit_route._depth(room, b) <= transit_route.AWAY_DEPTH + 2e-3 for b in bodies)
