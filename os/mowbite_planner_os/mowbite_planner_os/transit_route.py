@@ -71,6 +71,22 @@ AWAY_OUT = 0.05
 # m the body may stick out of where it was while the edges were recorded there, past the areas' edges only, unless it
 # sticks out further at the start (mkay 01.12.)
 AWAY_DEPTH = 0.02
+# where turning away doesn't help either: on along the poses the robot mows next (drive_on, as far as it may), m of them
+# at most, at most so many, so far apart at most (and the first from the start), its start's offset from them gone
+# after ON_BLEND m, ways on from there looked for ON_STEP apart, at most ON_TRIES of them (the limits are said in
+# PlanTransit.srv: changed there too)
+ON_MAX = 3.0
+ON_POSES = 1000
+ON_GAP = 0.25
+ON_BLEND = 0.6
+ON_STEP = 0.1
+ON_TRIES = 6
+# m the body may stick out of the drivable areas at most driving on, unless it sticks out further at the start (mkay
+# 01.12.)
+ON_OUT = 0.27
+# m, an arc tighter than this is checked turning on the spot at each of its poses too: MowBite OS' follower drives one
+# tighter than its min_arc_radius (0.3 on the Tron and the NX60i) so, unchecked
+ON_ARC = 0.3
 # rad, the headings between which a turn on the spot is checked by the hull of the body at both (_sweeps): a corner's
 # arc gets out of it by a fraction of a mm only
 SWEEP_STEP = math.radians(3.0)
@@ -104,6 +120,7 @@ class Transit:
     start_outside: float  # m from the start on where the body isn't checked (the start lay outside)
     goal_outside: float  # m before the goal where it isn't (the goal lies outside)
     warnings: List[str]
+    drive_on: float = 0.0  # m driven on first along plan_transit's drive_on (see _driven_on)
 
 
 def _margins(obstacles, margins: Sequence[Optional[float]], cfg: PlannerConfig) -> List[float]:
@@ -373,12 +390,12 @@ def _sticks_out(areas: Any, body: Polygon) -> float:
 
 
 def _away_room(start: Sequence[float], drivable, obstacles, cfg: PlannerConfig, fits: Footprint, bodies, margins,
-               temporary, kept: Dict[Any, Any], keep: float = 0.0) -> Optional[Footprint]:
+               temporary, kept: Dict[Any, Any], keep: float = 0.0, on: bool = False) -> Optional[Footprint]:
     """The body's Footprint in the room to turn away in at start (_turns_off), None where it isn't in it there: where
     the body was while the edges were recorded (recorded_space, all of the obstacles' margins kept off), less the
     temporary obstacles and keep m round them; past the areas' edges AWAY_DEPTH out of there, or as deep as at the
-    start (START_DEPTH at most), at most AWAY_OUT further out of the areas than there, and not at all past the line of
-    one drawn (with edges hard any)."""
+    start (START_DEPTH at most), at most AWAY_OUT further out of the areas than there (on: to drive on in, ON_OUT out of
+    them at most, or as far as there), and not at all past the line of one drawn (with edges hard any)."""
     if 'away' not in kept:
         margin_of, rings = _margins(obstacles, margins, cfg), list(drivable)
         areas = joined([clean_polygon(d) for d in rings])
@@ -398,7 +415,8 @@ def _away_room(start: Sequence[float], drivable, obstacles, cfg: PlannerConfig, 
     deep = max(deep, AWAY_DEPTH)
     # (past the edges only, nothing off the obstacles)
     room = union([room, edges.buffer(deep + 1e-4, QUAD_SEGS).difference(union([edges, blocked]))])
-    most = _sticks_out(areas, body) + AWAY_OUT - 2e-3  # (a buffer's arcs are within a mm)
+    there = _sticks_out(areas, body)
+    most = max(ON_OUT, there + 2e-3) if on else there + AWAY_OUT - 2e-3  # (a buffer's arcs are within a mm)
     by = Footprint(polygonal(room.difference(union([seen, hard])).intersection(areas.buffer(most, QUAD_SEGS))),
                    fits.corners)
     return by if by.fits_pose(x, y, yaw) else None
@@ -489,6 +507,126 @@ def _off_start(start: Sequence[float], drivable, obstacles, config: Optional[Pla
     return None
 
 
+def checked_on(drive_on: Sequence[Sequence[float]]) -> List[Pose2D]:
+    """plan_transit's drive_on ((x, y, yaw) each) as poses, PlanningError (BAD_REQUEST) where there are too many or one
+    isn't a number."""
+    if len(drive_on) > ON_POSES:
+        raise PlanningError(f'{len(drive_on)} poses to drive on along, {ON_POSES} at most', word='BAD_REQUEST')
+    if not all(math.isfinite(v) for p in drive_on for v in p[:3]):
+        raise PlanningError('a pose to drive on along must be numbers', word='BAD_REQUEST')
+    return [Pose2D(float(p[0]), float(p[1]), normalize_angle(float(p[2]))) for p in drive_on]
+
+
+def _along(start: Pose2D, on: Sequence[Pose2D]) -> List[Pose2D]:
+    """The way on from start along on, forwards, ON_MAX m at most: start's offset from it gone evenly after ON_BLEND m,
+    each pose facing the next. It ends before the first pose that's more than ON_GAP on, or not ahead (within SPIN of
+    the way there and of the heading before: a turn on the spot too); empty where that's the first one already (or it
+    faces another way than start)."""
+    if not on:
+        return []
+    c, s = math.cos(on[0].yaw), math.sin(on[0].yaw)
+    side = (start.y - on[0].y) * c - (start.x - on[0].x) * s  # (m start is to the left of the line at on[0])
+    ahead = (on[0].x - start.x) * math.cos(start.yaw) + (on[0].y - start.y) * math.sin(start.yaw)
+    if ahead < 0 or abs(side) > ON_GAP or math.hypot(on[0].x - start.x, on[0].y - start.y) > ON_GAP:
+        return []
+    out, far, prev = [start], 0.0, start
+    last = Pose2D(start.x + side * s, start.y - side * c, start.yaw)  # (beside start, on the line)
+    for p in on:
+        gap = math.hypot(p.x - last.x, p.y - last.y)
+        if gap > ON_GAP or angle_diff(p.yaw, last.yaw) > SPIN:
+            break
+        if gap < 1e-3:
+            last = p
+            continue
+        if angle_diff(math.atan2(p.y - last.y, p.x - last.x), last.yaw) > SPIN:
+            break
+        far += gap
+        off = side * max(0.0, 1.0 - far / ON_BLEND)
+        q = (p.x - off * math.sin(p.yaw), p.y + off * math.cos(p.yaw))
+        to = math.atan2(q[1] - prev.y, q[0] - prev.x)
+        if far > ON_MAX or angle_diff(to, prev.yaw) > SPIN:
+            break
+        if len(out) > 1:
+            out[-1] = Pose2D(prev.x, prev.y, to)
+        prev, last = Pose2D(q[0], q[1], p.yaw), p
+        out.append(prev)
+    n = next((i for i in range(1, len(out)) if angle_diff(out[i].yaw, out[i - 1].yaw) > SPIN), len(out))
+    del out[n:]
+    while len(out) > 1 and path_length(out) > ON_MAX:
+        out.pop()
+    return out if len(out) > 1 else []
+
+
+def _fits_along(room: Footprint, a: Pose2D, b: Pose2D) -> bool:
+    """Whether the body from pose a to b, the next one, is in room: all of it in between (the hull of both), on an arc
+    tighter than ON_ARC turning on the spot at either too."""
+    if not room.space.covers(union([room.body(a.x, a.y, a.yaw), room.body(b.x, b.y, b.yaw)]).convex_hull):
+        return False
+    turn = angle_diff(a.yaw, b.yaw)
+    return turn < 1e-3 or math.hypot(b.x - a.x, b.y - a.y) / turn >= ON_ARC or \
+        _sweeps(room, a.x, a.y, a.yaw, b.yaw) and _sweeps(room, b.x, b.y, a.yaw, b.yaw)
+
+
+def _ways_on(start: Pose2D, on: Sequence[Pose2D], room: Footprint, fits: Footprint, space: Any, areas: Any,
+             radius: float, far: float, step: float):
+    """The ways on from start along on (_along) in room, the centre no further out of areas than at start, (the way,
+    its last pose along on, m to there): to each place, ON_STEP apart, it fits as ever (fits, the centre in space) and
+    an arc of radius away does too, or turned away there in room (the first of _turns_off)."""
+    out = areas.distance(Point(start.x, start.y)) + 1e-6
+    poses, length, looked = _along(start, on), 0.0, 0.0
+    for i in range(1, len(poses)):
+        check()  # (a planning stopped from outside ends here, progress.stoppable)
+        q = poses[i]
+        if areas.distance(Point(q.x, q.y)) > out or not _fits_along(room, poses[i - 1], q):
+            return
+        length += math.hypot(q.x - poses[i - 1].x, q.y - poses[i - 1].y)
+        if length - looked < ON_STEP - 1e-6:
+            continue
+        looked = length
+        if space.covers(Point(q.x, q.y)) and fits.fits_pose(q.x, q.y, q.yaw) and any(
+                fits.all_fit(sample_arc(q.x, q.y, q.yaw, radius, side * AWAY_ARC, step)) for side in (1.0, -1.0)):
+            yield poses[:i + 1], i, length
+        else:
+            for off in _turns_off((q.x, q.y, q.yaw), room, fits, space, radius, far, step):
+                yield join(poses[:i + 1], off), i, length
+                break
+
+
+def _driven_on(start: Sequence[float], drivable, obstacles, config: Optional[PlannerConfig], max_outside: float, bodies,
+               margins, temporary, on: Sequence[Pose2D], way) -> Optional[Transit]:
+    """The way first along on (_ways_on) in _away_room's room to drive on in, then on from there as ever (way(from)),
+    said (Transit.drive_on: m); None where there's none or the time for it is up (Stopped)."""
+    try:
+        cfg = _turning(config or PlannerConfig())
+        space, fits, kept = _room(drivable, obstacles, cfg, bodies, margins, temporary)
+        at = Pose2D(float(start[0]), float(start[1]), normalize_angle(float(start[2])))
+        room = None if fits is None else _away_room(start, drivable, obstacles, cfg, fits, bodies, margins, temporary,
+                                                    kept, on=True)
+        if room is None:
+            return None
+        found = _ways_on(at, on, room, fits, space, kept['away'][3], cfg.turn_radius, max_outside, cfg.waypoint_spacing)
+        for _, (first, last, length) in zip(range(ON_TRIES), found):
+            q = first[-1]
+            try:
+                rest = way((q.x, q.y, q.yaw))
+            except PlanningError as e:
+                if e.word not in ('', 'NO_WAY', 'START_OUTSIDE'):
+                    raise
+                continue
+            poses = join(first, rest.poses)
+            # (all of the turn there, into the way on at once where that begins there)
+            if rest.start_outside > 0 or not _sweeps(room, poses[last].x, poses[last].y, poses[last - 1].yaw,
+                                                     poses[last].yaw):
+                continue
+            spins = [k for k in range(1, len(poses)) if angle_diff(poses[k].yaw, poses[k - 1].yaw) > SPIN]
+            return Transit(poses, path_length(poses), spins, 0.0, rest.goal_outside, [
+                f'no way leaves the start, driven on {length:.2f} m along the poses to mow first', *rest.warnings],
+                length)
+    except Stopped:
+        pass
+    return None
+
+
 def _turned_away(start: Sequence[float], passing: Any, fits: Footprint, space: Any, max_outside: float,
                  step: float):
     """The ways out of a start boxed in by temporary obstacles (see plan_transit's passing), one after the other:
@@ -516,11 +654,11 @@ def _turned_away(start: Sequence[float], passing: Any, fits: Footprint, space: A
             return
 
 
-def plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Sequence[Sequence[Sequence[float]]],
-                 obstacles: Sequence[Sequence[Sequence[float]]] = (), config: Optional[PlannerConfig] = None,
-                 goal_straight: float = 0.0, max_outside: float = MAX_OUTSIDE, bodies=(),
-                 margins: Sequence[Optional[float]] = (), temporary: Sequence[Sequence[Sequence[float]]] = (),
-                 passing: Sequence[Sequence[Sequence[float]]] = (), turn_off: bool = False) -> Transit:
+def _getting_off(start: Sequence[float], goal: Sequence[float], drivable: Sequence[Sequence[Sequence[float]]],
+                 obstacles: Sequence[Sequence[Sequence[float]]], config: Optional[PlannerConfig],
+                 goal_straight: float, max_outside: float, bodies, margins: Sequence[Optional[float]],
+                 temporary: Sequence[Sequence[Sequence[float]]], passing: Sequence[Sequence[Sequence[float]]],
+                 turn_off: bool) -> Transit:
     """_plan_transit (see there; with turn_off turned away first where no way leaves the start, see _leaving), and
     where no way leaves the start with the temporary obstacles, the body boxed in there by them (turning round on the
     spot either way sticks into one): passing, one for each of temporary, smaller (the robot's clearance driving past
@@ -571,6 +709,30 @@ def plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Sequen
         if got is not None:
             return got
     raise first
+
+
+def plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Sequence[Sequence[Sequence[float]]],
+                 obstacles: Sequence[Sequence[Sequence[float]]] = (), config: Optional[PlannerConfig] = None,
+                 goal_straight: float = 0.0, max_outside: float = MAX_OUTSIDE, bodies=(),
+                 margins: Sequence[Optional[float]] = (), temporary: Sequence[Sequence[Sequence[float]]] = (),
+                 passing: Sequence[Sequence[Sequence[float]]] = (), turn_off: bool = False,
+                 drive_on: Sequence[Sequence[float]] = ()) -> Transit:
+    """_getting_off (see there), and where no way leaves the start (_NoWayOff), turned away there neither: driven on
+    along drive_on first, the poses ((x, y, yaw)) the robot mows next (see _driven_on; only as far as it may: the
+    planner knows of no bumper hit), the first error where that doesn't help."""
+    on = checked_on(drive_on)
+    given = (drivable, obstacles, config, goal_straight, max_outside, bodies, margins, temporary)
+    try:
+        return _getting_off(start, goal, *given, passing, turn_off)
+    except _NoWayOff as e:
+        if not on:
+            raise
+        first = e
+    got = _driven_on(start, drivable, obstacles, config, max_outside, bodies, margins, temporary, on,
+                     lambda at: _plan_transit(at, goal, *given))
+    if got is None:
+        raise first
+    return got
 
 
 def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Sequence[Sequence[Sequence[float]]],

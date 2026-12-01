@@ -905,3 +905,215 @@ def test_turned_away_by_the_edge_from_a_circle_ahead(at):
     last = max(i for i, b in enumerate(bodies) if b.intersection(outer).area > 1e-6)
     assert last <= 60 + int(0.3 / cfg.waypoint_spacing) + 1
     assert all(transit_route._depth(room, b) <= transit_route.AWAY_DEPTH + 2e-3 for b in bodies)
+
+
+# by an obstacle at an edge, along the recorded loop: no way leaves there, turned away neither
+ON_BOX = [(4.0, 0.4), (4.5, 0.4), (4.5, 0.9), (4.0, 0.9)]
+ON_AT = (3.75, 0.03, 0.0)
+
+
+def line_on(at=ON_AT, first=0.05, n=35, step=0.1):
+    """The poses to mow next on a straight line, the first one `first` m ahead of at."""
+    c, s = math.cos(at[2]), math.sin(at[2])
+    return [(at[0] + (first + k * step) * c, at[1] + (first + k * step) * s, at[2]) for k in range(n)]
+
+
+def drive_on(on, at=ON_AT, box=ON_BOX, cfg=None, **kw):
+    kw.setdefault('bodies', ((box, 'hard'),))
+    return plan_transit(at, (4.0, 4.0), [AWAY_LAWN], [box], PlannerConfig(**dict(AWAY_CFG, **(cfg or {}))), 0.0, 0.3,
+                        turn_off=True, drive_on=on, **kw)
+
+
+def test_driven_on_along_the_poses_to_mow_next():
+    """Where no way leaves the start, turned away neither, the way goes on along drive_on first, to where one does;
+    without any as before. From a start beside the line too: the offset gone after ON_BLEND m, the body all along it
+    in the recording room, clear of the obstacle, ON_OUT out of the area at most, the centre no further than at start.
+    Where a way leaves the start anyway they change nothing."""
+    cfg = PlannerConfig(**AWAY_CFG)
+    area, box = Polygon(AWAY_LAWN), Polygon(ON_BOX)
+    body, corners = Footprint(area, cfg.body_outline).body, cfg.body_outline
+    with pytest.raises(PlanningError) as e:
+        drive_on([])
+    assert 'no way' in str(e.value)
+    room = transit_route.recording_room([AWAY_LAWN], [], cfg)
+    for at in (ON_AT, (3.75, 0.045, 0.02), (3.75, 0.015, -0.02)):
+        line = line_on()
+        got = drive_on(line, at=at)
+        assert 0.1 - 1e-6 <= got.drive_on <= transit_route.ON_MAX and got.start_outside == 0
+        assert any('driven on' in w for w in got.warnings)
+        assert (got.poses[0].x, got.poses[0].y) == at[:2] and angle_diff(got.poses[0].yaw, at[2]) < SPIN
+        start, way, last = Pose2D(*at), 0.0, Pose2D(*at)
+        for q in got.poses:
+            way += math.hypot(q.x - last.x, q.y - last.y)
+            last = q
+            if way > got.drive_on + 1e-6:
+                break
+            assert sticks_out(area, corners, q, q.yaw) <= max(transit_route.ON_OUT,
+                                                               sticks_out(area, corners, start, start.yaw)) + 3e-3
+            assert area.distance(Point(q.x, q.y)) <= area.distance(Point(*at[:2])) + 1e-5
+            assert body(q.x, q.y, q.yaw).distance(box) >= cfg.obstacle_margin - 5e-3
+            assert transit_route._depth(room, body(q.x, q.y, q.yaw)) <= transit_route.AWAY_DEPTH + 2e-3
+            if way >= transit_route.ON_BLEND:
+                assert q.y == pytest.approx(0.03, abs=1e-6)
+    far = (4.0, 3.0, 0.0)
+    ways = [plan_transit(far, (1.0, 1.0), [AWAY_LAWN], config=cfg, drive_on=on, turn_off=True) for on in
+            ([], line_on(far))]
+    assert ways[0].poses == ways[1].poses and ways[1].drive_on == 0
+
+
+def test_not_driven_on_along_unusable_poses():
+    """The poses aren't relied on: the first one behind, too far away, beside or facing another way: not driven on.
+    Before one too far on, behind the one before or turning on the spot the way ends. Too many or no numbers:
+    BAD_REQUEST, whether they're needed or not. Never more than ON_MAX."""
+    along = transit_route._along
+    at = Pose2D(*ON_AT)
+
+    def on(poses):
+        return along(at, transit_route.checked_on(poses))
+    gap = transit_route.ON_GAP
+    for bad in (line_on(first=-0.05), line_on(first=gap + 0.01), [(x, y + gap + 0.01, h) for x, y, h in line_on()],
+                [(x, y, h + math.pi) for x, y, h in line_on()], [(x, y, h + SPIN + 0.02) for x, y, h in line_on()], []):
+        assert on(bad) == []
+        if bad:
+            with pytest.raises(PlanningError):
+                drive_on(bad)
+    line = line_on()
+    whole = on(line)
+    assert transit_route.ON_MAX - 0.11 <= sum(math.hypot(b.x - a.x, b.y - a.y) for a, b in zip(whole, whole[1:])) \
+        <= transit_route.ON_MAX
+    x, y, h = line[5]
+    end = whole[:6]  # (the start and the five before it)
+    jump = line[:5] + [(px + gap, py, ph) for px, py, ph in line[5:]]
+    back = line[:5] + [(line[4][0] - 0.1, y, h)] + line[6:]
+    turn = line[:5] + [(px, py, ph + SPIN + 0.02) for px, py, ph in line[5:]]
+    for cut in (jump, back, turn):
+        assert [(p.x, p.y) for p in on(cut)] == [(p.x, p.y) for p in end]
+    for broken in ([(math.nan, 0.0, 0.0)], [(0.0, math.inf, 0.0)], [(0.0, 0.0, math.nan)],
+                   line_on(n=transit_route.ON_POSES + 1, step=1e-3)):
+        for start in (ON_AT, (4.0, 3.0, 0.0)):
+            with pytest.raises(PlanningError) as e:
+                drive_on(broken, at=start)
+            assert e.value.word == 'BAD_REQUEST'
+
+
+def test_room_to_drive_on():
+    """Driving on the body is ON_OUT out of the areas at most (or as far as at the start, not AWAY_OUT further), not
+    past a drawn line nor with edges hard; from a start more than START_DEPTH out of where it was not at all."""
+    cfg = PlannerConfig(**AWAY_CFG)
+    fits = Footprint(Polygon(AWAY_LAWN), cfg.body_outline)
+    wide = dataclasses.replace(cfg, robot_width=0.6)  # (recorded with a wider body: the recording room no limit)
+
+    def room(at=(4.0, 0.0, 0.0), cfg=cfg, bodies=()):
+        got = transit_route._away_room(at, [AWAY_LAWN], [], cfg, fits, bodies, (), (), {}, on=True)
+        return got and got.space
+    bodies = ((AWAY_LAWN, tuple(wide.body_outline)),)
+    most = transit_route.ON_OUT
+    free = room(bodies=bodies)
+    assert free.covers(Point(4.2, -most + 5e-3)) and not free.covers(Point(4.2, -most - 5e-3))
+    out = room(at=(4.0, -0.055, 0.0), bodies=bodies)  # (0.29 m out at the start)
+    assert out.covers(Point(4.2, -0.285)) and not out.covers(Point(4.2, -0.3))
+    assert room(at=(4.0, -0.1, 0.0)) is None
+    for given in ({'bodies': ((AWAY_LAWN, 'hard'),)}, {'bodies': ((AWAY_LAWN, 'centre'),)},
+                  {'cfg': dataclasses.replace(cfg, edges='hard')}):
+        assert room(**given) is None
+        assert room(at=(4.0, 0.3, 0.0), **given).within(Polygon(AWAY_LAWN).buffer(1e-9)), given
+
+
+def test_driven_on_the_centre_no_further_out():
+    """The poses leading the centre further out of the areas than at the start: not driven on past there."""
+    cfg = PlannerConfig(**AWAY_CFG)
+    space, fits, _ = transit_route._room([AWAY_LAWN], [], cfg)
+    wide = Footprint(Polygon(AWAY_LAWN).buffer(5.0), cfg.body_outline)
+    at = Pose2D(4.0, 0.0, -0.1)
+    poses = transit_route.checked_on([(4.0 + 0.1 * k, -0.01 * k, -0.1) for k in range(1, 20)])
+    assert len(transit_route._along(at, poses)) > 10
+    assert list(transit_route._ways_on(at, poses, wide, wide, space.buffer(5.0), Polygon(AWAY_LAWN), 0.44, 0.3,
+                                       0.1)) == []
+    assert list(transit_route._ways_on(at, poses, wide, wide, space.buffer(5.0), Polygon(AWAY_LAWN).buffer(1.0), 0.44,
+                                       0.3, 0.1))
+
+
+@pytest.mark.parametrize('kind', ['temporary', 'to pass', 'drawn'])
+def test_driven_on_not_into_obstacles(kind):
+    """Driven on, the body keeps out of temporary obstacles (the whole of one to pass) and obstacle_margin off the
+    map's, one so thin that it lies between two poses too: none lets it past one on its way there."""
+    cfg = PlannerConfig(**AWAY_CFG)
+    free = drive_on(line_on())
+    nose = ON_AT[0] + cfg.robot_front
+    body = Footprint(Polygon(AWAY_LAWN), cfg.body_outline).body
+    for ahead in (0.15, 0.04 + 0.5 * free.drive_on):
+        for y in (-0.15, 0.0, 0.2):
+            thin = [(nose + ahead, y), (nose + ahead + 0.004, y), (nose + ahead + 0.004, y + 0.004),
+                    (nose + ahead, y + 0.004)]
+            if kind == 'drawn':
+                with pytest.raises(PlanningError):
+                    plan_transit(ON_AT, (4.0, 4.0), [AWAY_LAWN], [ON_BOX, thin], cfg, 0.0, 0.3, turn_off=True,
+                                 bodies=((ON_BOX, 'hard'), (thin, 'hard')), drive_on=line_on())
+                continue
+            given = {'temporary': [thin]}
+            if kind == 'to pass':
+                given = {'temporary': [list(Point(thin[0]).buffer(0.05, 4).exterior.coords)[:-1]], 'passing': [thin]}
+            try:
+                got = drive_on(line_on(), **given)
+            except PlanningError:
+                continue
+            way, last, seen = 0.0, Pose2D(*ON_AT), Polygon(given['temporary'][0])
+            for a, b in zip([Pose2D(*ON_AT)] + got.poses, got.poses):
+                way += math.hypot(b.x - a.x, b.y - a.y)
+                if way > got.drive_on + 1e-6:
+                    break
+                assert unary_union([body(a.x, a.y, a.yaw), body(b.x, b.y, b.yaw)]).convex_hull.intersection(
+                    seen).area < 1e-9, (ahead, y)
+
+
+def test_driving_on_checks_tight_arcs_turning():
+    """An arc tighter than ON_ARC is checked turning on the spot at each pose as well, one wider isn't; either way all
+    the body passes over from one pose to the next."""
+    wide = Polygon([(-2, -2), (3, -2), (3, 3), (-2, 3)])
+    corners = PlannerConfig(**AWAY_CFG).body_outline
+    a, b = Pose2D(0.0, 0.0, 0.0), Pose2D(0.05, 0.0, 0.25)
+    assert transit_route._fits_along(Footprint(wide, corners), a, b)
+    reach = math.hypot(0.6, 0.235) - 1e-3
+    way = math.atan2(0.235, 0.6) + 0.22
+    spot = Point(0.05 + reach * math.cos(way), reach * math.sin(way)).buffer(5e-4)
+    room = Footprint(wide.difference(spot), corners)
+    assert not transit_route._fits_along(room, a, b)
+    # (a post passed over between two poses on a wider arc, the body at neither)
+    free = Footprint(wide, corners)
+    c, d = Pose2D(0.0, 0.0, 0.0), Pose2D(0.1, 0.01, 0.2)
+    at = [free.body(q.x, q.y, q.yaw) for q in (c, d)]
+    between = unary_union(at).convex_hull.difference(unary_union(at).buffer(1e-3))
+    post = between.representative_point().buffer(2e-4)
+    thin = Footprint(wide.difference(post), corners)
+    assert thin.fits_pose(c.x, c.y, c.yaw) and thin.fits_pose(d.x, d.y, d.yaw)
+    assert transit_route._fits_along(free, c, d) and not transit_route._fits_along(thin, c, d)
+
+
+def test_driving_on_out_of_time(monkeypatch):
+    """No time left driving on: the first answer (no way leaves the start), not SEARCH_LIMIT; at most ON_TRIES ways on
+    are looked for."""
+    first = []
+    with pytest.raises(PlanningError) as e:
+        drive_on([])
+    assert drive_on(line_on()).drive_on > 0
+    real = transit_route._plan_transit
+
+    def none_on(start, *args, **kw):
+        first.append(start)
+        if len(first) == 1:
+            return real(start, *args, **kw)
+        raise PlanningError('none')
+    with monkeypatch.context() as m:
+        m.setattr(transit_route, '_plan_transit', none_on)
+        m.setattr(transit_route, '_off_start', lambda *args, **kw: None)
+        with pytest.raises(PlanningError) as got:
+            drive_on(line_on())
+    assert str(got.value) == str(e.value) and 1 < len(first) <= 1 + transit_route.ON_TRIES
+
+    def stopped(*args, **kw):
+        raise progress.Stopped()
+        yield
+    monkeypatch.setattr(transit_route, '_ways_on', stopped)
+    with pytest.raises(PlanningError) as got:
+        drive_on(line_on())
+    assert str(got.value) == str(e.value)

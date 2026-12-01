@@ -473,6 +473,37 @@ def test_calib_evaluate(make, tmp_path, monkeypatch):
 
 
 @fake_only
+def test_plan_transit_drive_on(make, monkeypatch):
+    """~/plan_transit's drive_on (none unless given) and how far as drive_on_length; arrives never asks for it. The
+    limits PlanTransit.srv says are transit_route's."""
+    asked = []
+    monkeypatch.setattr(os_module, 'plan_transit', lambda *args, **kw: asked.append(list(kw.get('drive_on', ()))) or
+                        transit_route.Transit([Pose2D(1.0, 1.0, 0.0)] * 3, 1.0, [], 0.0, 0.0, [],
+                                              0.5 if kw.get('drive_on') else 0.0))
+    node = make()
+    req = PlanTransit.Request()
+    assert list(req.drive_on) == []
+    req.drivable_areas = [polygon(GARDEN)]
+    req.start, req.goal = pose(1.0, 1.0, 0.0), pose(6.5, 4.0, 0.0)
+    res = node._plan_transit(req, PlanTransit.Response(), time.monotonic())
+    assert res.success and res.drive_on_length == 0.0 and asked == [[]]
+    req.drive_on = [pose(1.1, 1.0, 0.0), pose(1.2, 1.0, 0.5)]
+    res = node._plan_transit(req, PlanTransit.Response(), time.monotonic())
+    assert res.success and res.drive_on_length == 0.5
+    assert [p[:2] for p in asked[1]] == [(1.1, 1.0), (1.2, 1.0)] and asked[1][1][2] == pytest.approx(0.5)
+    gets_to = node.core.arrives(GARDEN, [BED], tron_cfg(), [], [])
+    assert gets_to(Pose2D(6.0, 1.0, 0.0), Pose2D(1.0, 1.0, 0.0)) and asked[2:] == [[]]
+    with open(os.path.join(HERE, '..', '..', 'mowbite_planner_os_interfaces', 'srv', 'PlanTransit.srv')) as f:
+        text = ' '.join(f.read().replace('#', ' ').split())
+    r = transit_route
+    for said in (f'forwards, at most {r.ON_MAX} m', f'gone after {r.ON_BLEND} m', f'more than {r.ON_GAP} m from',
+                 f'more than {math.degrees(r.SPIN):.0f} deg', f'tighter than {r.ON_ARC} m',
+                 f'{r.AWAY_DEPTH} m out of there at most', f'{r.START_DEPTH} m at most',
+                 f'the drivable areas {r.ON_OUT} m at most', f'More than {r.ON_POSES}'):
+        assert said in text, said
+
+
+@fake_only
 def test_plan_transit_turns_away(make, monkeypatch):
     """~/plan_transit turns away where no way leaves the start (turn_off), arrives doesn't (the plans)."""
     asked = []

@@ -66,7 +66,8 @@ robot, the node mowbite_planner (executable mowbite_planner_os_node).
     every check of the body, never from outside. The ways arrives plans for a ~/plan_coverage have no such limit (the
     same plan on any computer). temporary_obstacles (interface 3): seen by the robot, for that request only, hard lines
     with no margin of their own, taken off the room kept for the map (transit_route.temporary_polygons);
-    temporary_passing (interface 4): stopped right ahead of one, turned away with the body out of these.
+    temporary_passing (interface 4): stopped right ahead of one, turned away with the body out of these. drive_on
+    (interface 5): the poses to mow next, where no way leaves the start driven on along them first, drive_on_length m.
   - ~/cut_plan (CutPlan, interface 3; not with role transit): a plan cut by temporary obstacles, the pieces the robot
     goes on with and a way checked to each one after poses left out (transit_route.cut_plan), in ~/plan_transit's group
     and thread, each way with transit_search_limit.
@@ -684,6 +685,9 @@ class OsNode(base.MowbitePlannerNode):
         obstacles = [base.xy(poly) for poly in request.obstacles]
         temporary = [base.xy(poly) for poly in request.temporary_obstacles]
         passing = [base.xy(poly) for poly in request.temporary_passing]
+        drive_on = [(float(p.position.x), float(p.position.y),
+                     quaternion_to_yaw(p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w))
+                    for p in request.drive_on]
         warnings = said + base.float32_warnings([*drivable, *obstacles])
         for w in warnings:
             self.get_logger().warning(w)
@@ -697,7 +701,8 @@ class OsNode(base.MowbitePlannerNode):
             with stoppable(lambda: 0.0 < limit <= time.monotonic() - began):
                 transit = plan_transit(start, goal, drivable, obstacles, cfg, float(request.goal_straight_length),
                                        max_outside, margins=margins, temporary=temporary, passing=passing,
-                                       turn_off=True, **({'bodies': bodies} if bodies else {}))
+                                       turn_off=True, **({'drive_on': drive_on} if drive_on else {}),
+                                       **({'bodies': bodies} if bodies else {}))
         except Stopped:
             return no('SEARCH_LIMIT', base.with_warnings(
                 f'planning the transit failed: no way found in {limit:g} s (transit_search_limit)', warnings))
@@ -717,6 +722,7 @@ class OsNode(base.MowbitePlannerNode):
         response.spin_at = [int(i) for i in transit.spins]
         response.start_outside = float(transit.start_outside)
         response.goal_outside = float(transit.goal_outside)
+        response.drive_on_length = float(transit.drive_on)
         return response
 
     def transit_config(self, values: dict, drivable=(), said: Optional[List[str]] = None) -> PlannerConfig:

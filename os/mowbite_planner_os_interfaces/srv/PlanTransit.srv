@@ -26,6 +26,20 @@ geometry_msgs/Polygon[] temporary_obstacles
 # straight on with the body out of these, till it's out of the temporary obstacles (said in message); one for each
 # or none, else BAD_REQUEST
 geometry_msgs/Polygon[] temporary_passing
+# the poses the robot mows next (its coverage path from the first one ahead of it on, up to 3.0 m of them), empty: not
+# to drive on along them (only with something like a bumper hit ruled out: the planner knows none). Where no way leaves
+# the start (NO_WAY or START_OUTSIDE; by a corner of the recorded loop, an obstacle by the edge), turning away on the
+# spot there neither, the way first goes on along them, forwards, at most 3.0 m, to the first place one does. From the
+# start's own offset to them: gone after 0.6 m, checked like the rest. It ends before the first one more than 0.25 m
+# from the one before (the first one: from the start, or behind it: not at all), not ahead of it, or turning by more
+# than 15 deg there (a turn on the spot). All the body passes over is checked, on an arc tighter than 0.3 m turning on
+# the spot at each pose too (it may be driven so). It stays where it was while the edges were recorded (one without
+# recorded_body: where this one would have been), past an edge 0.02 m out of there at most, or as deep as at the start,
+# 0.05 m at most, and sticks out of the drivable areas 0.27 m at most, or as far as at the start; not past the line of
+# an area drawn (any line with edges hard). The centre gets no further out of them than at the start. It keeps off the
+# obstacles as any way does and out of the temporary ones (not only of the ones to drive past), none where it isn't at
+# the start. More than 1000, or one that isn't a number: BAD_REQUEST
+geometry_msgs/Pose[] drive_on
 # m, how far the start or the goal may lie outside of where the body fits (by the edge, the dock), the way from or to
 # there runs straight and unchecked. < 0: 0.5, more than 1.0: BAD_REQUEST
 float64 max_outside -1.0
@@ -58,3 +72,5 @@ uint32[] spin_at
 # m of the way from the start, and before the goal, where the body isn't checked (it lay outside, see max_outside)
 float64 start_outside
 float64 goal_outside
+# m of the way from the start it's driven on along drive_on first (of the way base_link drives), 0: none
+float64 drive_on_length
