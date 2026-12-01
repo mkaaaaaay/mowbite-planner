@@ -848,3 +848,25 @@ def test_turning_away_out_of_time(monkeypatch):
     monkeypatch.setattr(transit_route, '_plan_transit', lambda *args, **kw: next(stopped()))
     with pytest.raises(progress.Stopped):
         away()
+
+
+def test_out_of_the_edge_turns_clear_of_thin_obstacles():
+    """leave_edge turning on the spot keeps all of what the body turns over out of an obstacle, one so thin that it
+    lies between two headings looked at too."""
+    cfg = PlannerConfig(**AWAY_CFG)
+    at = Pose2D(0.0, 0.0, 0.0)
+    wide = Polygon([(-3, -3), (3, -3), (3, 3), (-3, 3)])
+    fits = Footprint(wide, cfg.body_outline)
+    corner, hit = math.atan2(0.235, 0.6), []
+    for k in range(1, 30):
+        # (a post just within the front corner's arc, turning left by 30 deg at least)
+        way = corner + math.radians(k)
+        post = Point(0.635 * math.cos(way), 0.635 * math.sin(way)).buffer(0.004)
+        got, _ = transit_route.leave_edge(at, wide.difference(post), fits, lambda q, yaw: 0.4 < yaw < 0.7, [], 0.3, 0.1,
+                                          wide, post)
+        if got is None:
+            continue
+        if any(fits.body(0.0, 0.0, got[-1].yaw * i / 400).intersection(post).area > 1e-7 for i in range(401)):
+            hit.append(k)
+    assert hit == []
+    assert transit_route.leave_edge(at, wide, fits, lambda q, yaw: 0.4 < yaw < 0.7, [], 0.3, 0.1)[0] is not None

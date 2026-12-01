@@ -71,9 +71,12 @@ AWAY_OUT = 0.05
 # m the body may stick out of where it was while the edges were recorded there, past the areas' edges only, unless it
 # sticks out further at the start (mkay 01.12.)
 AWAY_DEPTH = 0.02
-# rad, the headings between which a turn on the spot is checked by the hull of the body at both (_sweeps): a corner's arc
-# gets out of it by a fraction of a mm only
+# rad, the headings between which a turn on the spot is checked by the hull of the body at both (_sweeps): a corner's
+# arc gets out of it by a fraction of a mm only
 SWEEP_STEP = math.radians(3.0)
+# m past the areas' edges leave_edge checks only its headings (the room's edge is jagged there, a recorded corner's made
+# of headings too), never into an obstacle
+SWEEP_OUT = 0.02
 # why leave_edge has no way where nothing sticks out too far
 NO_WAY_OUT = 'no way out fits'
 # the last request's areas, obstacles and settings with their space, body and planners: this thread's next one with the
@@ -224,6 +227,15 @@ def _backwards(poses: Sequence[Pose2D], last: float) -> List[Pose2D]:
     return out + [Pose2D(back[-1].x, back[-1].y, last)] if back else []
 
 
+def _sweeps(room: Footprint, x: float, y: float, yaw0: float, yaw1: float) -> bool:
+    """Whether all the body turns over on the spot from yaw0 to yaw1, the shorter way, is in room (Footprint.fits_turn
+    without a spin_margin only looks at poses, a thin obstacle fits between two)."""
+    turn = normalize_angle(yaw1 - yaw0)
+    n = max(1, int(math.ceil(abs(turn) / SWEEP_STEP)))
+    at = [room.body(x, y, yaw0 + turn * k / n) for k in range(n + 1)]
+    return all(room.space.covers(union([a, b]).convex_hull) for a, b in zip(at, at[1:]))
+
+
 def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Sequence[XY]], max_outside: float,
                step: float, edges: Any = None, off: Any = None) -> Tuple[Optional[List[Pose2D]], str]:
     """(the poses from at to where the body fits as ever, clear: the last one, ''), or (None, why not): for a start
@@ -244,12 +256,17 @@ def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Se
         much = f'{into:.2f} m ' if into >= 0.01 else ''
         return None, f'the body is {much}inside an obstacle or past an edge of the map'
 
+    swept = loose if off is None else Footprint(loose_room(edges, room, off, deep + SWEEP_OUT), fits.corners)
+
+    def turned(x: float, y: float, yaw0: float, yaw1: float) -> bool:
+        return loose.fits_turn(x, y, yaw0, yaw1) and _sweeps(swept, x, y, yaw0, yaw1)
+
     def straight(x: float, y: float, yaw: float) -> Optional[List[Pose2D]]:
         turns = sorted((normalize_angle(yaw + k * OUT_STEP) for k in range(int(round(2.0 * math.pi / OUT_STEP)))),
                        key=lambda h: angle_diff(h, yaw))
         for h in turns:
             check()  # (a planning stopped from outside ends here, progress.stoppable)
-            if angle_diff(h, yaw) > 1e-9 and not loose.fits_turn(x, y, yaw, h):
+            if angle_diff(h, yaw) > 1e-9 and not turned(x, y, yaw, h):
                 continue
             last = None  # (the furthest place it fits as ever, max_outside at most: room to go on from there)
             for k in range(int(max_outside / step + 1e-9) + 1):
@@ -304,8 +321,8 @@ def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Se
             break
         d = math.atan2(to[1] - here.y, to[0] - here.x)
         leg = sample_straight(here.x, here.y, to[0], to[1], d, step)
-        if not (loose.fits_turn(here.x, here.y, here.yaw, d) and loose.all_fit(leg) and
-                loose.fits_turn(to[0], to[1], d, h)):
+        if not (turned(here.x, here.y, here.yaw, d) and loose.all_fit(leg) and
+                turned(to[0], to[1], d, h)):
             return None, f'no way out fits ({went:.2f} m along the line it stands by the body would stick out)'
         poses = join(poses, leg)
         here = Pose2D(to[0], to[1], h)
@@ -345,15 +362,6 @@ def _asked(start: Sequence[float], goal: Sequence[float], drivable: Sequence[Seq
 class _NoWayOff(PlanningError):
     """No way leaves the start, though the body fits there, or is at most START_DEPTH out of where it was while the
     edges were recorded."""
-
-
-def _sweeps(room: Footprint, x: float, y: float, yaw0: float, yaw1: float) -> bool:
-    """Whether all the body turns over on the spot from yaw0 to yaw1, the shorter way, is in room (Footprint.fits_turn
-    without a spin_margin only looks at poses, a thin obstacle fits between two)."""
-    turn = normalize_angle(yaw1 - yaw0)
-    n = max(1, int(math.ceil(abs(turn) / SWEEP_STEP)))
-    at = [room.body(x, y, yaw0 + turn * k / n) for k in range(n + 1)]
-    return all(room.space.covers(union([a, b]).convex_hull) for a, b in zip(at, at[1:]))
 
 
 def _sticks_out(areas: Any, body: Polygon) -> float:
