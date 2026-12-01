@@ -59,6 +59,7 @@ methods, whether it plans coverage at all (plans_coverage), its transport (rpc_i
 events_input, send_out), its parameters (robot_param), writing the map (replace_map), when the map can't be planned
 (map_unusable), the settings it gives itself (given_by, given), how it gets to a plan's sections (arrives), drive slope and reverse it can't drive (drive_ignored), backing up out of dead ends it
 can't drive (back_out_ignored, by default as drive), the areas it drives no recorded loop on (recorded_loop_ignored),
+how the line of a drawn area without drawn_edge counts (drawn_edge_default),
 its own last check of every plan (checked);
 main(node_class=it, executor_class=its executor). SIGINT and SIGTERM end it with destroy_node first (see main).
 """
@@ -98,9 +99,10 @@ from .core import call as core_call
 from .export import ANSWER_TOO_BIG, fingerprint, too_big
 from .mapfile import AreaJob, _areas, _number, area_job, bodies_for, body_known, body_told, margins_for, match_area
 from .mathutil import Pose2D, quaternion_to_yaw, yaw_to_quaternion
-from .config import (ANGLE_STRATEGIES, COVERAGE_CODES, EDGES, FILL_PATTERNS, HEADLAND_CORNERS, LANE, LANE_ORDERS,
-                     MAX_PASSES, MAX_RECORDED_MARGIN, NARROW_PARTS, PERIMETER, PERIMETER_DIRECTIONS, PERIMETER_ORDERS,
-                     ROUTE_ORDERS, TRANSIT, TURN, TURN_TYPES, CoveragePlan, PlannerConfig, PlanningError, out_kinds)
+from .config import (ANGLE_STRATEGIES, COVERAGE_CODES, DRAWN_HARD, EDGES, FILL_PATTERNS, HEADLAND_CORNERS, LANE,
+                     LANE_ORDERS, MAX_PASSES, MAX_RECORDED_MARGIN, NARROW_PARTS, PERIMETER, PERIMETER_DIRECTIONS,
+                     PERIMETER_ORDERS, ROUTE_ORDERS, TRANSIT, TURN, TURN_TYPES, CoveragePlan, PlannerConfig,
+                     PlanningError, out_kinds)
 from .mqtt_service import _float32
 from .planner import plan_coverage
 
@@ -513,6 +515,9 @@ class NodeCore(PlannerCore):
     def hints_missing(self):
         return self.node.hints_missing()
 
+    def drawn_edge_default(self):
+        return self.node.drawn_edge_default()
+
     def drive_ignored(self):
         return self.node.drive_ignored()
 
@@ -751,6 +756,9 @@ class MowbitePlannerNode(Node):
     def hints_missing(self) -> bool:
         return False
 
+    def drawn_edge_default(self) -> str:
+        return DRAWN_HARD
+
     def drive_ignored(self) -> str:
         return ''
 
@@ -945,7 +953,7 @@ class MowbitePlannerNode(Node):
                 plan, kept = core.kept_plan(rings[0], obstacles, cfg, start, end, job.drivable,
                                             job.keep_out, margins_for(data, obstacles + job.keep_out), job.navigation,
                                             job.unmowed, from_start=bool(request.use_start_pose),
-                                            bodies=bodies_for(data, rings))
+                                            bodies=bodies_for(data, rings, self.drawn_edge_default()))
                 if self.pins and index is not None and not preview:
                     core.pin(core.local.key)
                 if job.warnings:  # (what the map has besides, like planner.plan)
@@ -1034,7 +1042,7 @@ class MowbitePlannerNode(Node):
         # (the body each one was recorded with where the map has it)
         data = self.core.current_map() if self.core is not None else None
         rings = [boundary, *obstacles, *drivable]
-        bodies = bodies_for(data, rings)
+        bodies = bodies_for(data, rings, self.drawn_edge_default())
         cfg = self.config(values, **overrides)
         off = self.recorded_loop_ignored(body_known(bodies, boundary)) if cfg.recorded_loop else ''
         if off:

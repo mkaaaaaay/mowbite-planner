@@ -33,6 +33,8 @@ An adapter is a class of PlannerCore that connects it to a robot, Python 3.8 or 
                 without a word unless set (stored), and without arrives the dead end is left out (ends.left_ends),
                 recorded_loop_ignored(recorded): why recorded_loop is off for an area ('' where it isn't; recorded:
                 the map has the body it was recorded with),
+                drawn_edge_default(): the rule for the line of a drawn area without drawn_edge, hard or centre
+                (mapfile.drawn; what planner.settings says as drawn_edge_default, not a setting),
                 classic_plan (planner slic3r), remote_plan (remote_planning), remote_state, mower_ready, held and
                 start_mowing (leftovers_auto),
                 checked(plan): the robot's own last check of a plan just planned, a PlanningError where it doesn't
@@ -744,6 +746,10 @@ class PlannerCore:
         """Whether planner.plan's body_hints tells of the areas recorded without a body (MowBite OS)."""
         return False
 
+    def drawn_edge_default(self):
+        """DRAWN_HARD or DRAWN_CENTRE: mapfile.drawn's default here, the same for the plans and the ways."""
+        return limits.DRAWN_HARD
+
     def classic_plan(self, boundary, obstacles, cfg, *rest, **more):
         raise PlanningError('no slic3r planner here')
 
@@ -1090,6 +1096,7 @@ class PlannerCore:
             job_open = bool(self.pinned)
         return {'settings': out, 'own_angle': current.own_angle, 'file': self.file or None, 'job_open': job_open,
                 'stored_unreadable': self.stored_unreadable(),
+                'drawn_edge_default': self.drawn_edge_default(),
                 'angle_steps': steps, 'angle_mows': mows,
                 'angle_turned': steps * current.base.angle_increment, 'finished_mows': self.angle['finished'],
                 'remote': house or {'reachable': False, 'arch': None, 'code_match': False, 'stack_match': False,
@@ -1293,6 +1300,7 @@ class PlannerCore:
             service.own = current.own
         service.map = data
         service.missing = self.hints_missing()
+        service.drawn_default = self.drawn_edge_default()
         service.params = self.param('/mower_logic', {})
         self.local.kept, self.local.on = False, 'mower'
         got = []
@@ -1945,10 +1953,11 @@ class PlannerCore:
             self.keep_armed(None)
 
     def armed_key(self, data):
-        """What the leftovers armed are of: the map data and the settings."""
-        current = self.current
-        return hashlib.sha1(json.dumps({'map': data, 'width': self.launch_width, 'launch': self.launch,
-                                        'stored': current.stored, 'given': self.given() if self.given_by else {}},
+        """What the leftovers armed are of: the map data, the settings and drawn_edge_default (but hard)."""
+        current, edge = self.current, self.drawn_edge_default()
+        return hashlib.sha1(json.dumps(dict({'map': data, 'width': self.launch_width, 'launch': self.launch,
+                                             'stored': current.stored, 'given': self.given() if self.given_by else {}},
+                                            **({'drawn_edge_default': edge} if edge != limits.DRAWN_HARD else {})),
                                        sort_keys=True, default=repr).encode()).hexdigest()
 
     def keep_armed(self, armed):

@@ -20,8 +20,15 @@ robot, the node mowbite_planner (executable mowbite_planner_os_node).
     the ways (~/plan_transit, arrives) take where the body was while recording from that one, a ring of a request
     found in the map by its outline. planner.plan's body_hints: missing for the areas recorded without one too.
     recorded_loop (off by default) may be set for every area not drawn, one without recorded_body taken as recorded
-    with this mower; a drawn one is planned without it, not said in the warnings. Where no way gets to all of the plan
-    with it (arrives) an area is planned without it too, said there.
+    with this mower; a drawn one is planned without it, not said in the warnings, unless its line is this mower's
+    centre line by drawn_edge_default centre (then the loop goes along it). Where no way gets to all of the plan with it
+    (arrives) an area is planned without it too, said there.
+  - drawn_edge_default (hard): how the line of a drawn mowing or navigation area without drawn_edge counts, hard: its
+    real edge, as on OpenMower; centre (the Tron's, mkay 01.12./02.12.): this mower's centre line, the recorded loop
+    along it too (mapfile.drawn: hard with any other drawn_edge, inactive, mowed around; obstacles always). For the
+    plans and the ways (both roles need the same). Turning away at a start and driving on (~/plan_transit) never take
+    the body past a drawn line, either way. Read once at the start, not in a request's overrides, not a setting;
+    planner.settings says it as drawn_edge_default. Anything else: hard, said.
   - mowbite_logic's events (STATE, JOB_COMPLETE, JOB_RESET) from bridge/publish (events/json): angle_increment,
     perimeter_direction random, finished_mows, the finished mow's planner.drive and timing. The planning's progress
     (mowbite/planner/progress) out on bridge/publish, as api/planner.schema.json says (the planner's part of MowBite OS'
@@ -112,8 +119,8 @@ from mowbite_msgs.msg import MapStatus, MqttPublish, RpcError, RpcMethods, RpcRe
 from mowbite_msgs.srv import ReplaceMap
 from mowbite_planner import core
 from mowbite_planner import node as base
-from mowbite_planner.config import (DRAWN_HARD, INTERNAL, MAX_BLADE_OFFSET, RETIRED, CoveragePlan, PlannerConfig,
-                                    PlanningError)
+from mowbite_planner.config import (DRAWN_CENTRE, DRAWN_HARD, INTERNAL, MAX_BLADE_OFFSET, RETIRED, CoveragePlan,
+                                    PlannerConfig, PlanningError)
 from mowbite_planner.footprint import Footprint
 from mowbite_planner.geometry import polygons
 from mowbite_planner.mapfile import _areas, _number, _props, area_settings, areas_for, bodies_for, margins_for
@@ -205,6 +212,7 @@ class OsNode(base.MowbitePlannerNode):
         self.map_count = 0
         self._calib_root = None
         self._backs_up = None
+        self._drawn_edge = None
         # robot.geometry's latest (version, {setting: value}), why nothing is planned with it ('' where it is)
         self.geometry = None
         self.geometry_why = ''
@@ -213,6 +221,7 @@ class OsNode(base.MowbitePlannerNode):
         super().__init__(node_name, **kwargs)
         self.calib_root()  # (declared with the methods where the core is)
         self.backs_up()
+        self.drawn_edge_default()
         self.search_limit()
         # ~/plan_transit's thread (see the top)
         self._transit = core.Worker()
@@ -275,6 +284,17 @@ class OsNode(base.MowbitePlannerNode):
                 description='the robot backs up where a plan\'s poses face against the way (MowBite OS from M8): '
                             'back_out planned; false: not (drive slope and reverse stay forwards either way)')).value)
         return self._backs_up
+
+    def drawn_edge_default(self) -> str:
+        if self._drawn_edge is None:
+            got = self.declare_parameter('drawn_edge_default', DRAWN_HARD, ParameterDescriptor(
+                read_only=True, description='the line of a drawn mowing or navigation area without drawn_edge: hard '
+                                            '(its real edge) or centre (this mower\'s centre line); see the top')).value
+            if got not in (DRAWN_HARD, DRAWN_CENTRE):
+                self.get_logger().warning(f'drawn_edge_default must be hard or centre, got {got!r}: hard')
+                got = DRAWN_HARD
+            self._drawn_edge = got
+        return self._drawn_edge
 
     def search_limit(self) -> float:
         if self._search_limit is None:
@@ -759,7 +779,7 @@ class OsNode(base.MowbitePlannerNode):
                 margins[i] = largest
             said.append(f'{len(lost)} of the obstacles no obstacle of the map (to 1 mm): the largest margin of its '
                         f'obstacles kept to ({largest:.2f} m)')
-        return bodies_for(data, rings), margins
+        return bodies_for(data, rings, self.drawn_edge_default()), margins
 
     def strictest(self, cfg: PlannerConfig, drivable) -> Tuple[PlannerConfig, List[str]]:
         """cfg with the strictest of TRANSIT_STRICT that the map's areas with the drivable rings' outlines have (each

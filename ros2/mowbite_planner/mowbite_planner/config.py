@@ -145,10 +145,10 @@ RECORDED_MITRE = 2.0
 # m, a body that sticks out of the one an area was recorded with by more than this is larger (Master 10.11.)
 LARGER = 0.02
 # a ring of the map that was drawn, not driven (its properties drawn true, mapfile.bodies_for): in plan_coverage's
-# bodies in place of the corners of the body it was recorded with. DRAWN_HARD (drawn_edge hard, or none): its line is
-# its real edge, as with edges hard; DRAWN_CENTRE (drawn_edge centre): its line is where this mower's centre may go,
-# either way
-DRAWN_HARD, DRAWN_CENTRE = 'hard', 'centre'
+# bodies in place of the corners of the body it was recorded with (mapfile.drawn says which). DRAWN_HARD: its line is
+# its real edge, as with edges hard; DRAWN_CENTRE: its line is where this mower's centre may go, either way; DRAWN_LOOP:
+# so too, and the recorded loop goes along it (a robot whose drawn_edge_default is centre)
+DRAWN_HARD, DRAWN_CENTRE, DRAWN_LOOP = 'hard', 'centre', 'loop'
 # kept for planning the same area again (another angle or setting, lane_spacing_mode 'auto'), the last KEPT of each for
 # all threads: where _fit_body got to (poses, their sections, whether the blade mows on the way to each, [(the furthest
 # pose read, where it got to)]) and the body spaces (_body_space, as WKB), by a hash of what they depend on, the last

@@ -70,7 +70,8 @@ OpenMower RPCs (xbot_monitoring, JSON-RPC over MQTT):
                         where what else is set keeps it from doing anything (PlannerConfig.recorded_off); an area not
                         drawn it's not planned with says so in its plan's warnings (recorded_loop ignored: ...). job_open (beside settings): a mow is under way or
                         paused, the planner keeps its plans (pin): an area whose plan changes starts again, who
-                        saves asks first
+                        saves asks first. drawn_edge_default (beside settings, not a setting): hard or centre, how the
+                        line of a drawn area without drawn_edge counts here (mapfile.drawn); hard on OpenMower
   planner.settings.set  {name: value, ...}, null: back to the default. Checked as a whole, kept in settings_file,
                         the next plan uses them (an interrupted area whose plan changes starts again). Answers
                         like planner.settings
@@ -1526,7 +1527,8 @@ class MowbitePlannerRos1(PlannerCore):
             # the map's obstacles (areas to keep out of) with a margin of their own, by their outline
             margins = margins_for(data, obstacles + keep_out)
             # the body each one was recorded with, by its outline too
-            bodies = bodies_for(data, [boundary] + obstacles + drivable + keep_out + reach_over + unmowed)
+            bodies = bodies_for(data, [boundary] + obstacles + drivable + keep_out + reach_over + unmowed,
+                                self.drawn_edge_default())
             # (the end as planner.plan gives it, the heading doesn't count there: planned ahead it's this plan)
             plan, kept = self.kept_plan(boundary, obstacles, cfg, start=dock, end=dock[:2] if dock else None,
                                         drivable=drivable, keep_out=keep_out, margins=margins, reach_over=reach_over,

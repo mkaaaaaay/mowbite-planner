@@ -13,7 +13,7 @@ from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tup
 from shapely.geometry import Polygon
 
 from .geometry import QUAD_SEGS, clean_polygon, shapeless
-from .config import DRAWN_CENTRE, DRAWN_HARD, LARGER, MAX_BLADE_OFFSET, PlannerConfig, PlanningError
+from .config import DRAWN_CENTRE, DRAWN_HARD, DRAWN_LOOP, LARGER, MAX_BLADE_OFFSET, PlannerConfig, PlanningError
 
 XY = Tuple[float, float]
 # a mowing area lies in another (is nested) with this share of it in there at least
@@ -190,24 +190,33 @@ def recorded_body(area: Mapping[str, Any]) -> Optional[Tuple[XY, ...]]:
         raise ValueError(f'recorded_body: {e}') from None
 
 
-def drawn(area: Mapping[str, Any]) -> Optional[str]:
-    """DRAWN_HARD or DRAWN_CENTRE where the area was drawn, not driven (its properties' drawn true; drawn_edge centre,
-    anything else hard), else None."""
+def drawn(area: Mapping[str, Any], default: str = DRAWN_HARD) -> Optional[str]:
+    """How plan_coverage's bodies have an area drawn or changed by hand, not driven (its properties' drawn true), else
+    None. By its drawn_edge: centre DRAWN_CENTRE, none or anything else DRAWN_HARD. With default (the robot's
+    drawn_edge_default, PlannerCore) centre (mkay 01.12., the Tron) the line of a mowing or navigation area without
+    drawn_edge is the mower's centre line too, but one nothing goes over (inactive) or mowed around; DRAWN_LOOP
+    for every centre line then, and an obstacle always hard."""
     props = _props(area)
     if props.get('drawn') is not True:
         return None
-    return DRAWN_CENTRE if props.get('drawn_edge') == DRAWN_CENTRE else DRAWN_HARD
+    kind, edge = props.get('type'), props.get('drawn_edge')
+    if default != DRAWN_CENTRE:
+        return DRAWN_CENTRE if edge == DRAWN_CENTRE else DRAWN_HARD
+    if edge is None and kind in ('mow', 'nav') and props.get('active') is not False and \
+            not (props.get('mowable') is False and props.get('mow_around') is True):
+        return DRAWN_LOOP
+    return DRAWN_LOOP if edge == DRAWN_CENTRE and kind != 'obstacle' else DRAWN_HARD
 
 
-def bodies_for(data: Optional[Mapping[str, Any]], outlines: Any,
+def bodies_for(data: Optional[Mapping[str, Any]], outlines: Any, drawn_default: str = DRAWN_HARD,
                tolerance: float = 1e-3) -> Tuple[Tuple[Any, Tuple[XY, ...]], ...]:
     """((outline, corners), ...): of these outlines (as OpenMower sends them to its planner, float32) those of an area
     of the map that was recorded with a body (recorded_body), the corners of that body (plan_coverage's bodies); of
-    one drawn (drawn), DRAWN_HARD or DRAWN_CENTRE whatever body it has. One that's unreadable counts as none
+    one drawn, what drawn says with drawn_default, whatever body it has. One that's unreadable counts as none
     (body_hints tells of it)."""
     own = []
     for a in _areas(data):
-        corners = drawn(a)
+        corners = drawn(a, drawn_default)
         try:
             corners = corners or recorded_body(a)
         except ValueError:

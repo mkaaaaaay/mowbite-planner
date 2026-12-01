@@ -9,9 +9,9 @@ from shapely import wkb
 from shapely.geometry import LineString, Polygon
 from shapely.ops import clip_by_rect, nearest_points
 
-from .config import (_BODY_SPACE, _BODY_SPACES, _KEPT_LOCK, DRAWN_CENTRE, DRAWN_HARD, LARGER, MAX_BLADE_OFFSET,
-                     ON_EDGE, RECORDED_KEEP, RECORDED_MITRE, RECORDED_OFF, RECORDED_SLACK, XY, PlannerConfig,
-                     PlanningError, _keep)
+from .config import (_BODY_SPACE, _BODY_SPACES, _KEPT_LOCK, DRAWN_CENTRE, DRAWN_HARD, DRAWN_LOOP, LARGER,
+                     MAX_BLADE_OFFSET, ON_EDGE, RECORDED_KEEP, RECORDED_MITRE, RECORDED_OFF, RECORDED_SLACK, XY,
+                     PlannerConfig, PlanningError, _keep)
 from .footprint import TURN_STEP, Blade, Footprint
 from .geometry import (JOIN_MITRE, QUAD_SEGS, clean_polygon, inset, joined, polygonal, polygons, rings, subtract,
                        union)
@@ -107,7 +107,7 @@ def _edge_gaps(area, drivable: Sequence[Sequence[Sequence[float]]], shapes: List
 
 
 def _recorded(bodies: Sequence[Tuple[Sequence[Sequence[float]], Sequence[XY]]]) -> Dict[tuple, Tuple[XY, ...]]:
-    """{ring: the body's corners, or DRAWN_HARD or DRAWN_CENTRE} of bodies ((ring, corners), ...), the rings as
+    """{ring: the body's corners, or DRAWN_HARD, _CENTRE or _LOOP} of bodies ((ring, corners), ...), the rings as
     _body_space has them."""
     return {tuple((float(p[0]), float(p[1])) for p in ring):
             corners if isinstance(corners, str) else tuple((float(x), float(y)) for x, y in corners)
@@ -115,7 +115,7 @@ def _recorded(bodies: Sequence[Tuple[Sequence[Sequence[float]], Sequence[XY]]]) 
 
 
 def drawn_ring(bodies, ring) -> Optional[str]:
-    """DRAWN_HARD or DRAWN_CENTRE where bodies (plan_coverage's) have ring as drawn, else None."""
+    """DRAWN_HARD, DRAWN_CENTRE or DRAWN_LOOP where bodies (plan_coverage's) have ring as drawn, else None."""
     got = _recorded(bodies).get(tuple((float(p[0]), float(p[1])) for p in ring))
     return got if isinstance(got, str) else None
 
@@ -127,7 +127,7 @@ def _bands(rings, corners_of, own: Tuple[XY, ...]):
     for ring, corners in zip(rings, corners_of):
         if corners == DRAWN_HARD:
             continue
-        if corners == DRAWN_CENTRE:
+        if corners in (DRAWN_CENTRE, DRAWN_LOOP):
             out_rings += [ring, list(ring)[::-1]]
             out_bodies += [own, own]
         else:
@@ -146,7 +146,7 @@ def _walls(boundary, away_from: List[Sequence[Sequence[float]]], cfg: PlannerCon
 
     def wall(ring) -> float:
         corners = own.get(tuple((float(p[0]), float(p[1])) for p in ring))
-        if corners is None or corners == DRAWN_CENTRE:
+        if corners is None or corners in (DRAWN_CENTRE, DRAWN_LOOP):
             return 0.0
         return side if corners == DRAWN_HARD else max(0.0, side - max(abs(y) for _, y in corners))
     return wall(boundary), [wall(w) for w in away_from]
@@ -162,8 +162,9 @@ def _body_space(outlines: List[Sequence[Sequence[float]]], away_from: List[Seque
     DRAWN, its line), edge_margin and each one's margin off that. bodies ((ring, corners), ...): the body a ring was
     recorded with where it's another (the map's recorded_body), the Footprint's is this one's; DRAWN_HARD in place of
     the corners: the ring's line is its edge (as with hard edges, no other's band taken off an obstacle drawn so),
-    DRAWN_CENTRE: the body was where this one's would be with its centre on the line either way. The last ones worked
-    out are kept (_BODY_SPACES), the last one of this thread with its Footprint (_BODY_SPACE), the plan gets a copy."""
+    DRAWN_CENTRE, DRAWN_LOOP: the body was where this one's would be with its centre on the line either way. The last
+    ones worked out are kept (_BODY_SPACES), the last one of this thread with its Footprint (_BODY_SPACE), the plan gets
+    a copy."""
     outlines, away_from = ([[(float(p[0]), float(p[1])) for p in ring] for ring in rings]
                            for rings in (outlines, away_from))
     hard = cfg.edges == 'hard'
@@ -442,7 +443,7 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
         transit_space = polygonal(union([transit_space, extra_space]))
     recorded, why = None, cfg.recorded_off
     if cfg.recorded_loop and not why:
-        if drawn_ring(bodies, boundary):
+        if drawn_ring(bodies, boundary) not in (None, DRAWN_LOOP):
             pass  # (not recorded by driving along it: none there, which the warnings don't say, mkay 01.12.)
         elif recorded_larger(boundary, cfg, bodies):
             why = 'the mower is larger than the one the area was recorded with'

@@ -1405,8 +1405,8 @@ def test_recorded_body():
 
 def test_drawn_rings():
     """bodies DRAWN_HARD: the ring's line is its edge, every ring drawn so plans as with hard edges; DRAWN_CENTRE: the
-    line is the centre's track either way (the front past a corner both ways round), the plan inside that; no recorded
-    loop on a drawn area."""
+    line is the centre's track either way (the front past a corner both ways round), the plan inside that, no recorded
+    loop on either; DRAWN_LOOP: as DRAWN_CENTRE, and the recorded loop (mkay 01.12.)."""
     cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.0, perimeter_passes=2))
     lawn, bed = rect(0, 0, 6, 4), rect(2.5, 1.5, 3.5, 2.5)
     hard = plan_coverage(lawn, [bed], cfg, start=(1, 1, 0.0), bodies=((lawn, 'hard'), (bed, 'hard')))
@@ -1420,8 +1420,15 @@ def test_drawn_rings():
     assert centre.body_space.contains(ahead) and centre.body_space.contains(below)
     assert plain.body_space.contains(ahead) != plain.body_space.contains(below)
     assert plain.body_space.difference(centre.body_space).area < 1e-6 and check_plan(centre)['body_out'] == []
-    loop = plan_coverage(lawn, [], cfg.with_overrides({'recorded_loop': True}), bodies=((lawn, 'centre'),))
-    assert loop.recorded_loops == () and not [w for w in loop.warnings if 'recorded_loop' in w]
+    same = plan_coverage(lawn, [bed], loose, start=(1, 1, 0.0), bodies=((lawn, 'loop'),))
+    assert same.poses == centre.poses and same.body_space.equals(centre.body_space)
+    on = cfg.with_overrides({'recorded_loop': True})
+    loop = plan_coverage(lawn, [bed], on, start=(1, 1, 0.0), bodies=((lawn, 'loop'), (bed, 'hard')))
+    assert not [w for w in loop.warnings if 'recorded_loop' in w] and loop.recorded_loops
+    assert check_plan(loop)['body_out'] == [] and not loop.body_space.intersection(Polygon(bed).buffer(-1e-6)).area
+    for edge in ('hard', 'centre'):
+        none = plan_coverage(lawn, [bed], on, start=(1, 1, 0.0), bodies=((lawn, edge), (bed, 'hard')))
+        assert not [w for w in none.warnings if 'recorded_loop' in w] and none.recorded_loops == ()
 
 
 def test_slivers_between_drawn_areas():

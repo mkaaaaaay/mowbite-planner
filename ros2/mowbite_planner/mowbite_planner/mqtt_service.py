@@ -29,7 +29,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from .export import ANSWER_TOO_BIG, to_openmower_json, to_poses_json, to_studio_payload, to_trace_json, too_big
 from .mapfile import (AreaJob, _number, area_job, area_settings, bodies_for, body_hints, body_warnings, margins_for,
                       settings_for, wide_spacing)
-from .config import PlannerConfig, PlanningError
+from .config import DRAWN_HARD, PlannerConfig, PlanningError
 from .planner import plan_coverage
 from .report import check_plan
 
@@ -147,6 +147,7 @@ class PlannerService:
         self.planner: Optional[Callable[..., Any]] = None  # in place of plan_coverage (the ROS 1 node's, cached)
         self.own: frozenset = frozenset()  # settings of base that beat the mower's parameters (see settings_for)
         self.missing = False  # body_hints' missing too (MowBite OS)
+        self.drawn_default = DRAWN_HARD  # the robot's drawn_edge_default (mapfile.drawn)
         self.methods: Dict[str, Callable[[Mapping[str, Any]], Any]] = {
             'ext.mowbite_planner.plan': self.plan, 'ext.planner.plan': self.studio_plan,
             'ext.mowbite_planner.info': self.info}
@@ -214,7 +215,7 @@ class PlannerService:
         margins = margins_for(data, obstacles + job.keep_out)
         # the body each area was recorded with, by its outline too
         rings = [job.boundary] + obstacles + job.drivable + job.keep_out + job.navigation + job.unmowed
-        bodies = bodies_for(data, rings)
+        bodies = bodies_for(data, rings, self.drawn_default)
         plan = (self.planner or plan_coverage)(job.boundary, obstacles, cfg, start, end, job.drivable, job.keep_out,
                                                margins, reach_over=job.navigation, unmowed=job.unmowed,
                                                **({'bodies': bodies} if bodies else {}))

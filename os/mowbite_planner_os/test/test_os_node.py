@@ -840,8 +840,8 @@ def test_back_up_with_plan(make, planned):
 
 @fake_only
 def test_recorded_loop_with_or_without_the_recording_body(make, planned):
-    """recorded_loop on MowBite OS on every area not drawn (mkay 01.12.): one without recorded_body as recorded with
-    this mower (body_hints still missing), one with it as recorded with that; a drawn one the planner leaves out."""
+    """recorded_loop on MowBite OS on every area (mkay 01.12.): one without recorded_body as recorded with this mower
+    (body_hints still missing), one with it as recorded with that (a drawn one: the next test)."""
     node = make()
     send_map(node, the_map(planner={'recorded_loop': True, 'recorded_loop_margin': 0.02}))
     got = plan_area(node)
@@ -859,17 +859,58 @@ def test_recorded_loop_with_or_without_the_recording_body(make, planned):
 
 @fake_only
 @pytest.mark.real_planner
-def test_a_plan_with_the_recorded_loop_passes_the_last_check(make):
+@pytest.mark.parametrize('how', ['recorded', 'drawn'])
+def test_a_plan_with_the_recorded_loop_passes_the_last_check(make, how):
     """The node's last check of a plan (checked) takes the recorded loop in its own space: the plan is given out,
-    though on that loop the body is past the margins all the others keep."""
-    node = make()
+    though on that loop the body is past the margins all the others keep. The same on a drawn area with
+    drawn_edge_default centre (its line the mower's centre line, mkay 01.12.), its ways (arrives) got to."""
+    node = make(**({'drawn_edge_default': 'centre'} if how == 'drawn' else {}))
     own = {k: TRON_BODY[k] for k in ('robot_width', 'robot_front', 'robot_rear', 'robot_outline')}
-    send_map(node, the_map(planner={'recorded_loop': True}, recorded_body=own))
+    send_map(node, the_map(planner={'recorded_loop': True}, **({'recorded_body': own} if how == 'recorded' else
+                                                               {'drawn': True})))
     got = plan_area(node)
     assert got.success and got.code == '' and 'recorded_loop' not in got.message, got.message
     plan = next(reversed(node.core.plans.values()))[0]
     assert plan.recorded_loops and rules(plan)['body_out'] == []
     assert rules(dataclasses.replace(plan, recorded_loops=()))['body_out']
+
+
+@fake_only
+def test_drawn_edge_default(make, planned, monkeypatch):
+    """drawn_edge_default, hard unless it's centre (the Tron's): the same rule for planner.plan, ~/plan_coverage and
+    ~/plan_transit, what planner.settings says (not to be set, nor in a request's overrides); the leftovers armed with
+    the other one don't count. A drawn obstacle hard either way."""
+    asked, keys = [], []
+    real = os_module.plan_transit
+    monkeypatch.setattr(os_module, 'plan_transit', lambda *args, **kw: asked.append(kw) or real(*args, **kw))
+    data = the_map(drawn=True)
+    data['areas'][1]['properties']['drawn'] = True
+    for i, (params, how, rule) in enumerate((({}, 'hard', 'hard'), ({'drawn_edge_default': 'hard'}, 'hard', 'hard'),
+                                             ({'drawn_edge_default': 'wavy'}, 'hard', 'hard'),
+                                             ({'drawn_edge_default': 'centre'}, 'loop', 'centre'))):
+        node = make(data_dir='', **params)
+        assert [m for level, m in node.get_logger().lines if 'drawn_edge_default' in m] == (
+            ["drawn_edge_default must be hard or centre, got 'wavy': hard"] if params.get(
+                'drawn_edge_default') == 'wavy' else [])
+        send_map(node, data)
+        assert rpc(node, 'planner.plan', {'area_id': 'a'})[1] is None
+        bodies = [planned.calls[-1][1]['bodies']]
+        assert plan_area(node).success
+        bodies.append(planned.calls[-1][1]['bodies'])
+        assert transit(node, (1.0, 1.0, 0.0), (6.5, 4.0, math.pi / 2)).success
+        bodies.append(asked[-1]['bodies'])
+        for got in bodies:
+            assert sorted(c for _, c in got) == sorted([how, 'hard']), (params, got)
+            assert [c for r, c in got if tuple(map(tuple, r[:4])) == tuple(GARDEN)] == [how]
+        assert rpc(node, 'planner.settings', None, 'r2')[0]['drawn_edge_default'] == rule
+        assert rpc(node, 'planner.settings.set', {'drawn_edge_default': 'centre'}, 'r3')[1]
+        refused = transit(node, (1.0, 1.0, 0.0), (6.5, 4.0, 0.0), overrides=[
+            override('drawn_edge_default', 'centre')])
+        assert not refused.success and refused.code == 'BAD_REQUEST'
+        keys.append(node.core.armed_key(data))
+    assert keys[0] == keys[1] == keys[2] != keys[3]
+    assert make(role='transit', node_name='mowbite_planner_transit', data_dir='',
+                drawn_edge_default='centre').core.drawn_edge_default() == 'centre'
 
 
 @fake_only

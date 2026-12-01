@@ -355,6 +355,47 @@ def test_through_slivers_between_drawn_areas():
         assert got == through, out
 
 
+@pytest.mark.parametrize('lawn', [[(0, 0), (10, 0), (10, 7), (7, 7)],
+                                  [(0, 0), (9, 0), (9, 4), (4.5, 4), (4.5, 8), (0, 8)]], ids=['sharp', 'inner corner'])
+def test_from_and_to_the_recorded_loop_of_a_drawn_area(lawn):
+    """The line of a drawn area is the mower's centre line (mkay 01.12.): home from along its recorded loop wherever
+    there's a way on one recorded with this mower (close to a corner there may be none), and to the plan's first pose.
+    A turn on the spot on those ways takes the body at most 0.05 m further out of the area than it's at its start
+    (MowBite OS' follower refuses others, but at corners of the path)."""
+    cfg = PlannerConfig(robot_width=0.47, robot_front=0.6, robot_rear=0.12, turn_radius=0.44, turn_on_spot=False,
+                        turn_types=['u_turn', 'bulb', 'detour'], mower_width=0.281, recorded_loop=True)
+    area, drawn, corners = Polygon(lawn), ((lawn, 'loop'),), cfg.body_outline
+
+    def out(p, yaw):
+        c, s = math.cos(yaw), math.sin(yaw)
+        return max(area.distance(Point(p.x + c * x - s * y, p.y + s * x + c * y)) for x, y in corners)
+
+    def way(start, goal, bodies):
+        try:
+            return plan_transit(start, goal, [lawn], [], cfg, 0.0, 0.3, bodies=bodies).poses
+        except PlanningError:
+            return None
+
+    plan = plan_coverage(lawn, [], cfg, bodies=drawn)
+    on = [q for s in plan.segments if s.source in plan.recorded_loops for q in plan.poses[s.start:s.end + 1]]
+    assert max(out(q, q.yaw) for q in on) > 0.2  # (the body past the line there)
+    mid, first, ways = area.representative_point(), plan.poses[0], []
+    for q in on[::len(on) // 8]:
+        got = way((q.x, q.y, q.yaw), (mid.x, mid.y), drawn)
+        assert got is not None or way((q.x, q.y, q.yaw), (mid.x, mid.y), ()) is None, q
+        ways += [got] if got else []
+    got = way((mid.x, mid.y, 0.0), (first.x, first.y, first.yaw), drawn)
+    assert got and len(ways) >= 6
+    for poses in ways + [got]:
+        at = out(poses[0], poses[0].yaw)
+        for p, q in zip(poses, poses[1:]):
+            if math.hypot(q.x - p.x, q.y - p.y) > 1e-6:
+                at = out(q, q.yaw)
+                continue
+            turned = normalize_angle(q.yaw - p.yaw)
+            assert max(out(p, p.yaw + f * turned / 8) for f in range(9)) - at <= 0.05, (p, q)
+
+
 def test_turned_away_from_a_temporary_obstacle():
     # stopped right ahead of one, the body can't turn round clear of it: turned away on the spot with the body out of
     # the smaller one to pass, then on from where it's clear of it; without that, or too close for that: no way

@@ -211,9 +211,25 @@ def test_bodies_for_and_body_hints():
 
 
 def test_drawn_rings():
-    """drawn: an area drawn (drawn true) is hard, centre only with drawn_edge centre (anything else hard), not drawn
-    without drawn true whatever drawn_edge says. bodies_for has it as drawn whatever recorded_body it has, body_known
-    not, body_hints none for it (not missing either)."""
+    """drawn: an area drawn (drawn true) is hard, centre only with drawn_edge centre (anything else hard). With the
+    robot's default centre (mkay 01.12.) a mowing or navigation area without drawn_edge is loop (centre, the recorded
+    loop too), hard with a drawn_edge but centre, inactive or mowed around hard but with drawn_edge centre, an obstacle
+    always hard; any other default is hard. Not drawn without drawn true whatever drawn_edge says. bodies_for has it
+    as drawn whatever recorded_body it has, body_known not, body_hints none for it (not missing either)."""
+    for kind, props, how, on_centre in (
+            ('mow', {}, 'hard', 'loop'), ('nav', {}, 'hard', 'loop'), ('mow', {'drawn_edge': None}, 'hard', 'loop'),
+            ('mow', {'recorded_body': RECORDED}, 'hard', 'loop'), ('mow', {'mowable': False}, 'hard', 'loop'),
+            ('mow', {'drawn_edge': 'centre'}, 'centre', 'loop'), ('mow', {'drawn_edge': 'hard'}, 'hard', 'hard'),
+            ('nav', {'drawn_edge': 'wavy'}, 'hard', 'hard'), ('mow', {'drawn_edge': 'loop'}, 'hard', 'hard'),
+            ('mow', {'active': False}, 'hard', 'hard'), ('nav', {'active': False}, 'hard', 'hard'),
+            ('mow', {'mowable': False, 'mow_around': True}, 'hard', 'hard'),
+            ('nav', {'active': False, 'drawn_edge': 'centre'}, 'centre', 'loop'), ('obstacle', {}, 'hard', 'hard'),
+            ('obstacle', {'drawn_edge': 'centre'}, 'centre', 'hard')):
+        a = area('x', kind, rect(0, 0, 1, 1), drawn=True, **props)
+        assert [drawn(a), drawn(a, 'hard'), drawn(a, 'wavy')] == [how] * 3, (kind, props)
+        assert drawn(a, 'centre') == on_centre, (kind, props)
+        assert bodies_for({'areas': [a]}, [rect(0, 0, 1, 1)], 'centre') == ((rect(0, 0, 1, 1), on_centre),)
+    assert drawn(area('x', 'mow', rect(0, 0, 1, 1), drawn_edge='centre'), 'centre') is None
     lawn = area('lawn', 'mow', rect(0, 0, 10, 6), drawn=True, drawn_edge='centre')
     data = {'areas': [lawn, area('bed', 'obstacle', rect(4, 2, 5, 3), drawn=True, recorded_body=RECORDED),
                       area('pond', 'obstacle', rect(1, 1, 2, 2), drawn=True, drawn_edge='wavy'),
