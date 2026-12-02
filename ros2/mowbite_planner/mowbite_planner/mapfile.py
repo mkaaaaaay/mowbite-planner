@@ -410,11 +410,11 @@ def area_job(data: Mapping[str, Any], which: Union[str, int],
             if kind == 'obstacle' and p.get('active') is not False:
                 short.append(pts)
             continue
+        # (one that covers this whole area doesn't count, like one to mow around: it's the area set otherwise)
         if p.get('active') is False:
-            if kind in ('mow', 'nav'):
+            if kind in ('mow', 'nav') and not clean_polygon(pts).buffer(1e-6).contains(shape):
                 keep_out.append(pts)
             continue
-        # (one that covers this whole area doesn't count, like one to mow around: it's the area set otherwise)
         if kind == 'mow' and p.get('mowable') is False and p.get('mow_around') is not True and \
                 not clean_polygon(pts).buffer(1e-6).contains(shape):
             unmowed.append(pts)
