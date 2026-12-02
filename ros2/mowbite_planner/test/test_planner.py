@@ -377,6 +377,18 @@ def test_no_way_over_keep_out_areas():
     assert plan.body_space.intersection(deep).area < 1e-6
 
 
+def test_keep_out_areas_without_the_body():
+    """Without the mower's size set an area to keep out of in the lawn is left out too: the centre keeps centre_offset
+    off its line as off an obstacle's, nothing goes over it."""
+    keep = rect(4, 2, 6, 4)
+    cfg = PlannerConfig(**MOWER)
+    assert not cfg.body
+    plan = plan_coverage(rect(0, 0, 10, 6), [], cfg, start=(1, 1, 0.0), keep_out=[keep])
+    away = Polygon(keep).buffer(cfg.centre_offset - 1e-6)
+    assert not any(away.contains(Point(p.x, p.y)) for p in plan.poses)
+    assert plan.robot_space.intersection(Polygon(keep)).area < 1e-9
+
+
 def test_keep_out_areas_like_obstacles():
     """An area to keep out of reaching into the lawn is recorded like an obstacle: the loops go round it obstacle_margin
     off its line (and simplify_tolerance), the body keeps that far off its real edge (half its width inside the line).

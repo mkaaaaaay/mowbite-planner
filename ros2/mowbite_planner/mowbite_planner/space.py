@@ -402,8 +402,8 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
             free = polygonal(simple)
     if free.is_empty:
         raise PlanningError('the obstacles cover the whole area')
-    # with the body checked the loops go round an area to keep out of like round an obstacle (see edges)
-    if cfg.body and keep_out:
+    # the loops go round an area to keep out of like round an obstacle (with the body checked: see edges)
+    if keep_out:
         free = polygonal(free.difference(union(grown[len(obstacles):])))
     # the blade off the areas not to mow next to this one: the first loop half the mower width off their lines
     unmowed_space = union(clean_polygon(u) for u in unmowed)

@@ -422,8 +422,9 @@ def _plan_coverage(boundary: Sequence[Sequence[float]], obstacles: Sequence[Sequ
     (map). start: (x, y) or (x, y, yaw) of the mower, the path starts on the loop (or lane) closest to it (default: the
     outline's first point). end: (x, y) to finish close to, e.g. the docking station. drivable: areas the mower may
     drive through between the parts of this one but doesn't mow (navigation areas, other lawns). keep_out: where
-    nothing goes on the way through those (inactive areas, ones not to mow), with the body checked recorded like the
-    obstacles (see edges). reach_over: areas next to this one the mower drives on otherwise (navigation areas): with the
+    nothing goes, on the way through those nor in this area (inactive areas, ones not to mow): left out like the
+    obstacles, with the body checked recorded like them (see edges). reach_over: areas next to this one the mower
+    drives on otherwise (navigation areas): with the
     body checked it may reach over the edge into them, the path keeps out of them (a slot by the edge they lie beyond is
     none, see _edge_gaps). unmowed: areas next to this one not to mow (mowing areas set so): like reach_over, but the
     blade keeps off them too (the first loop half the mower width off their lines) and nothing goes over them on the
