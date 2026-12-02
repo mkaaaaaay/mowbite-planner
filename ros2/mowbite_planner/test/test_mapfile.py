@@ -213,8 +213,8 @@ def test_bodies_for_and_body_hints():
 def test_drawn_rings():
     """drawn: an area drawn (drawn true) is hard, centre only with drawn_edge centre (anything else hard). With the
     robot's default centre (mkay 01.12.) a mowing or navigation area without drawn_edge is loop (centre, the recorded
-    loop too), hard with a drawn_edge but centre, inactive or mowed around hard but with drawn_edge centre, an obstacle
-    always hard; any other default is hard. Not drawn without drawn true whatever drawn_edge says. bodies_for has it
+    loop too), hard with a drawn_edge but centre, inactive or mowed around hard but with drawn_edge centre; an obstacle
+    centre without drawn_edge or with centre (mkay 02.12.), hard with drawn_edge hard; any other default is hard. Not drawn without drawn true whatever drawn_edge says. bodies_for has it
     as drawn whatever recorded_body it has, body_known not, body_hints none for it (not missing either)."""
     for kind, props, how, on_centre in (
             ('mow', {}, 'hard', 'loop'), ('nav', {}, 'hard', 'loop'), ('mow', {'drawn_edge': None}, 'hard', 'loop'),
@@ -223,8 +223,9 @@ def test_drawn_rings():
             ('nav', {'drawn_edge': 'wavy'}, 'hard', 'hard'), ('mow', {'drawn_edge': 'loop'}, 'hard', 'hard'),
             ('mow', {'active': False}, 'hard', 'hard'), ('nav', {'active': False}, 'hard', 'hard'),
             ('mow', {'mowable': False, 'mow_around': True}, 'hard', 'hard'),
-            ('nav', {'active': False, 'drawn_edge': 'centre'}, 'centre', 'loop'), ('obstacle', {}, 'hard', 'hard'),
-            ('obstacle', {'drawn_edge': 'centre'}, 'centre', 'hard')):
+            ('nav', {'active': False, 'drawn_edge': 'centre'}, 'centre', 'loop'), ('obstacle', {}, 'hard', 'centre'),
+            ('obstacle', {'drawn_edge': 'centre'}, 'centre', 'centre'), ('obstacle', {'drawn_edge': 'hard'}, 'hard', 'hard'),
+            ('obstacle', {'drawn_edge': 'wavy'}, 'hard', 'hard')):
         a = area('x', kind, rect(0, 0, 1, 1), drawn=True, **props)
         assert [drawn(a), drawn(a, 'hard'), drawn(a, 'wavy')] == [how] * 3, (kind, props)
         assert drawn(a, 'centre') == on_centre, (kind, props)

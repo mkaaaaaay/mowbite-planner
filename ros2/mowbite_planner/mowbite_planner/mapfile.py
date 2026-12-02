@@ -195,7 +195,8 @@ def drawn(area: Mapping[str, Any], default: str = DRAWN_HARD) -> Optional[str]:
     None. By its drawn_edge: centre DRAWN_CENTRE, none or anything else DRAWN_HARD. With default (the robot's
     drawn_edge_default, PlannerCore) centre (mkay 01.12., the Tron) the line of a mowing or navigation area without
     drawn_edge is the mower's centre line too, but one nothing goes over (inactive) or mowed around; DRAWN_LOOP
-    for every centre line then, and an obstacle always hard."""
+    for every centre line then. An obstacle then DRAWN_CENTRE without drawn_edge or with centre, like one recorded
+    (mkay 02.12.: the line is always the mower's centre, hard as a choice), DRAWN_HARD with any other."""
     props = _props(area)
     if props.get('drawn') is not True:
         return None
@@ -205,7 +206,9 @@ def drawn(area: Mapping[str, Any], default: str = DRAWN_HARD) -> Optional[str]:
     if edge is None and kind in ('mow', 'nav') and props.get('active') is not False and \
             not (props.get('mowable') is False and props.get('mow_around') is True):
         return DRAWN_LOOP
-    return DRAWN_LOOP if edge == DRAWN_CENTRE and kind != 'obstacle' else DRAWN_HARD
+    if kind == 'obstacle':
+        return DRAWN_CENTRE if edge in (None, DRAWN_CENTRE) else DRAWN_HARD
+    return DRAWN_LOOP if edge == DRAWN_CENTRE else DRAWN_HARD
 
 
 def bodies_for(data: Optional[Mapping[str, Any]], outlines: Any, drawn_default: str = DRAWN_HARD,

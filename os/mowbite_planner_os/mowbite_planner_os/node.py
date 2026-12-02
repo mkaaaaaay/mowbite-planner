@@ -23,11 +23,11 @@ robot, the node mowbite_planner (executable mowbite_planner_os_node).
     with this mower; a drawn one is planned without it, not said in the warnings, unless its line is this mower's
     centre line by drawn_edge_default centre (then the loop goes along it). Where no way gets to all of the plan with it
     (arrives) an area is planned without it too, said there.
-  - drawn_edge_default (hard): how the line of a drawn mowing or navigation area without drawn_edge counts, hard: its
-    real edge, as on OpenMower; centre (the Tron's, mkay 01.12./02.12.): this mower's centre line, the recorded loop
-    along it too (mapfile.drawn: hard with any other drawn_edge, inactive, mowed around; obstacles always). For the
-    plans and the ways (both roles need the same). Turning away at a start and driving on (~/plan_transit) never take
-    the body past a drawn line, either way. Read once at the start, not in a request's overrides, not a setting;
+  - drawn_edge_default (hard): how the line of a drawn area or obstacle without drawn_edge counts, hard: its real
+    edge, as on OpenMower; centre (the Tron's, mkay 01.12./02.12.): this mower's centre line, on mowing and navigation
+    areas the recorded loop along it too, an obstacle as one recorded (mapfile.drawn: hard with any other drawn_edge;
+    areas inactive or mowed around too). For the plans and the ways (both roles need the same). Turning away at a start
+    and driving on (~/plan_transit) never take the body past the line of a drawn area, either way. Read once at the start, not in a request's overrides, not a setting;
     planner.settings says it as drawn_edge_default. Anything else: hard, said.
   - mowbite_logic's events (STATE, JOB_COMPLETE, JOB_RESET) from bridge/publish (events/json): angle_increment,
     perimeter_direction random, finished_mows, the finished mow's planner.drive and timing. The planning's progress

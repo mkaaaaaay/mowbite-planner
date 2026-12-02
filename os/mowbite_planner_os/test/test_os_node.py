@@ -879,7 +879,7 @@ def test_a_plan_with_the_recorded_loop_passes_the_last_check(make, how):
 def test_drawn_edge_default(make, planned, monkeypatch):
     """drawn_edge_default, hard unless it's centre (the Tron's): the same rule for planner.plan, ~/plan_coverage and
     ~/plan_transit, what planner.settings says (not to be set, nor in a request's overrides); the leftovers armed with
-    the other one don't count. A drawn obstacle hard either way."""
+    the other one don't count. A drawn obstacle hard, with centre as one recorded (mkay 02.12.)."""
     asked, keys = [], []
     real = os_module.plan_transit
     monkeypatch.setattr(os_module, 'plan_transit', lambda *args, **kw: asked.append(kw) or real(*args, **kw))
@@ -888,6 +888,7 @@ def test_drawn_edge_default(make, planned, monkeypatch):
     for i, (params, how, rule) in enumerate((({}, 'hard', 'hard'), ({'drawn_edge_default': 'hard'}, 'hard', 'hard'),
                                              ({'drawn_edge_default': 'wavy'}, 'hard', 'hard'),
                                              ({'drawn_edge_default': 'centre'}, 'loop', 'centre'))):
+        obstacle = 'centre' if rule == 'centre' else 'hard'
         node = make(data_dir='', **params)
         assert [m for level, m in node.get_logger().lines if 'drawn_edge_default' in m] == (
             ["drawn_edge_default must be hard or centre, got 'wavy': hard"] if params.get(
@@ -900,7 +901,7 @@ def test_drawn_edge_default(make, planned, monkeypatch):
         assert transit(node, (1.0, 1.0, 0.0), (6.5, 4.0, math.pi / 2)).success
         bodies.append(asked[-1]['bodies'])
         for got in bodies:
-            assert sorted(c for _, c in got) == sorted([how, 'hard']), (params, got)
+            assert sorted(c for _, c in got) == sorted([how, obstacle]), (params, got)
             assert [c for r, c in got if tuple(map(tuple, r[:4])) == tuple(GARDEN)] == [how]
         assert rpc(node, 'planner.settings', None, 'r2')[0]['drawn_edge_default'] == rule
         assert rpc(node, 'planner.settings.set', {'drawn_edge_default': 'centre'}, 'r3')[1]
