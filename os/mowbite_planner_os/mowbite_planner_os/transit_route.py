@@ -37,6 +37,8 @@ MAX_OUTSIDE = 0.5
 # temporary_obstacles (seen by the robot, kept out of for a while: hard lines, no margin of their own, the robot's
 # clearance in them): this many at most, of this many points at most, each within this many m of its centre
 TEMPORARY_MAX, TEMPORARY_POINTS, TEMPORARY_REACH = 16, 64, 3.0
+# m a temporary obstacle to pass (temporary_passing, one for each of them) may lie past its temporary obstacle's line
+PASS_IN = 1e-3
 # cut_plan: after a piece the next ones tried at most, no way getting to them, before the rest is left out
 CUT_TRIES = 4
 # cut_plan: m along a piece after poses left out where a way to it is tried, one after the other
@@ -142,7 +144,11 @@ def temporary_polygons(temporary: Sequence[Sequence[Sequence[float]]]) -> List[P
         raise PlanningError(f'{len(temporary)} temporary obstacles, {TEMPORARY_MAX} at most', word='BAD_REQUEST')
     out = []
     for t in temporary:
-        _check_coordinates('a temporary obstacle', t)
+        try:
+            _check_coordinates('a temporary obstacle', t)
+        except PlanningError as e:
+            e.word = 'BAD_REQUEST'
+            raise
         if not 3 <= len(t) <= TEMPORARY_POINTS:
             raise PlanningError(f'a temporary obstacle needs 3 to {TEMPORARY_POINTS} points, got {len(t)}',
                                 word='BAD_REQUEST')
@@ -155,6 +161,20 @@ def temporary_polygons(temporary: Sequence[Sequence[Sequence[float]]]) -> List[P
                                 word='BAD_REQUEST')
         out.append(poly)
     return out
+
+
+def passing_polygons(temporary: Sequence[Sequence[Sequence[float]]],
+                     passing: Sequence[Sequence[Sequence[float]]]) -> Tuple[List[Polygon], List[Polygon]]:
+    """(temporary_polygons of temporary, of passing), PlanningError (BAD_REQUEST) where passing isn't one for each of
+    temporary in its order lying in it (PASS_IN past its line at most), or none."""
+    polys, inner = temporary_polygons(temporary), temporary_polygons(passing)
+    if inner and len(inner) != len(polys):
+        raise PlanningError(f'{len(inner)} temporary obstacles to pass, {len(polys)} temporary obstacles: one for each '
+                            'or none', word='BAD_REQUEST')
+    for k, (outer, one) in enumerate(zip(polys, inner) if inner else ()):
+        if not outer.buffer(PASS_IN).covers(one):
+            raise PlanningError(f'temporary obstacle to pass {k} is not in temporary obstacle {k}', word='BAD_REQUEST')
+    return polys, inner
 
 
 def centre_space(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Sequence[Sequence[Sequence[float]]],
@@ -686,10 +706,7 @@ def _getting_off(start: Sequence[float], goal: Sequence[float], drivable: Sequen
     if not passing:
         return _leaving(start, goal, drivable, obstacles, config, goal_straight, max_outside, bodies, margins,
                         temporary, turn_off)
-    inner = temporary_polygons(passing)
-    if len(inner) != len(temporary_polygons(temporary)):
-        raise PlanningError(f'{len(inner)} temporary obstacles to pass, {len(temporary)} temporary obstacles: one for '
-                            'each or none', word='BAD_REQUEST')
+    passing_polygons(temporary, passing)
     try:
         return _leaving(start, goal, drivable, obstacles, config, goal_straight, max_outside, bodies, margins,
                         temporary, turn_off)
@@ -740,6 +757,7 @@ def plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Sequen
     along drive_on first, the poses ((x, y, yaw)) the robot mows next (see _driven_on; only as far as it may: the
     planner knows of no bumper hit), the first error where that doesn't help."""
     on = checked_on(drive_on)
+    passing_polygons(temporary, passing)  # (checked before anything takes them)
     given = (drivable, obstacles, config, goal_straight, max_outside, bodies, margins, temporary)
     try:
         return _getting_off(start, goal, *given, passing, turn_off)
@@ -1214,11 +1232,7 @@ def cut_plan(start: Sequence[float], poses: Sequence[Pose2D], section_start: Seq
     if not 0 <= from_pose <= n:
         raise PlanningError(f'from_pose {from_pose} is not a pose of the plan ({n})', word='BAD_REQUEST')
     starts = sorted({int(i) for i in section_start if 0 <= int(i) < n} | {0})
-    polys = temporary_polygons(temporary)
-    inner = temporary_polygons(passing)
-    if inner and len(inner) != len(polys):
-        raise PlanningError(f'{len(inner)} temporary obstacles to pass, {len(polys)} temporary obstacles: one for each '
-                            'or none', word='BAD_REQUEST')
+    polys, inner = passing_polygons(temporary, passing)
     if polys:
         blocked = union(polys + inner)
         reach = 1.0 + max(math.hypot(x, y) for x, y in cfg.body_outline)  # (round every pose: only blocked is out)

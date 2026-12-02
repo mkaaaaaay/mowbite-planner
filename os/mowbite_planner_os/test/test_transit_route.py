@@ -375,6 +375,14 @@ def test_turned_away_from_a_temporary_obstacle():
     with pytest.raises(PlanningError, match='2 temporary obstacles to pass, 1 temporary obstacles') as e:
         transit(start, goal, obstacles=[], temporary=[seen], passing=[small, small])
     assert e.value.word == 'BAD_REQUEST'
+    # (one to pass not in its temporary obstacle, or not a number: the body could go through what the robot saw)
+    away, nan = [(x + 5.0, y) for x, y in small], [(math.nan, y) for _, y in small]
+    for wrong in (away, nan):
+        with pytest.raises(PlanningError) as e:
+            transit(start, goal, obstacles=[], temporary=[seen], passing=[wrong])
+        assert e.value.word == 'BAD_REQUEST'
+    assert 'temporary obstacle to pass 0 is not in temporary obstacle 0' in str(
+        pytest.raises(PlanningError, transit, start, goal, obstacles=[], temporary=[seen], passing=[away]).value)
 
 
 def test_cut_plan():
@@ -434,6 +442,10 @@ def test_cut_plan():
             assert out.bad_poses([poses[f], poses[t]]) == []
     with pytest.raises(PlanningError, match='2 temporary obstacles to pass, 1 temporary obstacles') as e:
         transit_route.cut_plan((1.0, 2.05, 0.0), by, [0], 0, [seen], PlannerConfig(**TRON), way, [seen, seen])
+    assert e.value.word == 'BAD_REQUEST'
+    with pytest.raises(PlanningError, match='temporary obstacle to pass 0 is not in temporary obstacle 0') as e:
+        transit_route.cut_plan((1.0, 2.05, 0.0), by, [0], 0, [seen], PlannerConfig(**TRON), way,
+                               [[(x + 5.0, y) for x, y in small]])
     assert e.value.word == 'BAD_REQUEST'
     with pytest.raises(PlanningError, match='from_pose 999 is not a pose of the plan') as e:
         transit_route.cut_plan((1.0, 1.5, 0.0), poses, starts, 999, [seen], PlannerConfig(**TRON), way)
