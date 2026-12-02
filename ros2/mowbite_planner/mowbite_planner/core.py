@@ -153,6 +153,8 @@ DOCK_REACH = 1.0
 # the last TIMING_RUNS finished mows took against that (from the start of the blade running to its end in the job's
 # track; one plan for each area of the job, TIMING_RANGE of the estimate at most), kept next to settings_file
 TIMING_RUNS = 10
+# the settings of the body's size: where one stored before isn't readable nothing is planned (size_unread)
+BODY_SETTINGS = ('robot_width', 'robot_front', 'robot_rear', 'robot_front_width', 'robot_rear_width', 'robot_outline')
 # s planner.leftovers' arm lasts: mower_logic's plans in that time are the leftovers', until that job is finished
 LEFTOVERS_ARMED = 900.0
 # s it lasts once mower_logic got one of them at most (an id binds them to the job they went to: its JOB_COMPLETE or
@@ -712,8 +714,19 @@ class PlannerCore:
         return ''
 
     def unusable(self):
-        """Why the map can't be planned now ('' when it can): the last one sent wasn't readable, or map_unusable."""
-        return self.map_error or self.map_unusable()
+        """Why the map can't be planned now ('' when it can): the last one sent wasn't readable, the body's size stored
+        before isn't (size_unread), or map_unusable."""
+        return self.map_error or self.size_unread() or self.map_unusable()
+
+    def size_unread(self):
+        """Why nothing is planned while the body's size may be among the stored settings not taken (stored_unreadable:
+        one of BODY_SETTINGS, or the whole file; not where the robot gives it), '' where it isn't (Master 02.12.)."""
+        lost = [n for n in self.stored_unreadable() if n == '*' or n in BODY_SETTINGS]
+        if not lost or set(BODY_SETTINGS) & set(self.given_by):
+            return ''
+        return ('the mower\'s size stored before is not readable (%s): nothing planned till it is stored again (the '
+                'settings page or planner.settings.set), or %s removed and the planner started again' % (
+                    'the file' if '*' in lost else ', '.join(lost), self.file))
 
     def given(self):
         """{setting: value} of given_by as the robot has them now ({}: none yet, the defaults count)."""

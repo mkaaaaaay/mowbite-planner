@@ -754,6 +754,19 @@ def test_transit_kept_to_the_map_or_strict(make, monkeypatch):
     assert asked[-1]['margins'] == [0.5] and 'largest margin' not in got.message and 'no map' not in got.message
 
 
+def test_stored_settings_not_readable_body_given(make, tmp_path):
+    """The planner's stored settings not readable: said (stored_unreadable), but planned, the body's size is
+    robot.geometry's here (Master 02.12.: no plan only where it may have been among them)."""
+    folder = tmp_path / 'data' / 'planner'
+    folder.mkdir(parents=True)
+    (folder / 'mowbite_planner_settings.json').write_text('not json')
+    node = make()
+    send_map(node, the_map())
+    assert rpc(node, 'planner.settings', None, 'r2')[0]['stored_unreadable'] == ['*']
+    got = plan_area(node)
+    assert got.success and 'stored settings not readable, planned without them: all (the file)' in got.message
+
+
 # a lawn a hedge parts: no way from one side to the other
 SPLIT = [(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0)]
 HEDGE = [(4.0, -1.0), (6.0, -1.0), (6.0, 7.0), (4.0, 7.0)]

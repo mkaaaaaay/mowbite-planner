@@ -1036,7 +1036,11 @@ def test_stored_settings_that_dont_fit_are_left_out(planner):
         node = unmapped(node_module.MowbitePlannerRos1())
         assert node.base.turn_radius == 0.25 and node.current.stored == {}
         assert any(level == 'warn' and 'stored settings' in line for level, line in rospy.log), content
-        check(node.handle(request()))
+        if content in ('[1]', 'not json'):  # (the body's size may have been in it: nothing planned)
+            with pytest.raises(rospy.ServiceException, match='size stored before'):
+                node.handle(request())
+        else:
+            check(node.handle(request()))
 
 
 def test_stored_setting_of_a_newer_version_is_left_out(planner):
@@ -3253,8 +3257,13 @@ def test_map_of_another_shape(planner):
 
 def test_stored_settings_not_readable_said(planner):
     """Stored settings not taken: planner.settings says which (stored_unreadable, '*' for the whole file, kept as it was
-    beside it), so does every plan's warnings; once settings are stored again, none."""
-    for content, lost in (('not json', ['*']), ('{"turn_radius": -2, "overlap": 0.2}', ['turn_radius'])):
+    beside it), so does every plan's warnings. Where the body's size may be among them (one of its settings, or the
+    whole file) nothing is planned till it's stored again (Master 02.12.): mower_logic and planner.plan told why and
+    how; once settings are stored again, all as ever."""
+    body = {'robot_width': 0.4, 'robot_front': 0.43, 'robot_rear': 0.14}
+    for content, lost, refused in (('{"turn_radius": -2, "overlap": 0.2}', ['turn_radius'], False),
+                                   ('not json', ['*'], True),
+                                   (json.dumps(dict(body, robot_front='x')), ['robot_front'], True)):
         with open(stored_file(), 'w') as f:
             f.write(content)
         node = node_module.MowbitePlannerRos1()
@@ -3263,14 +3272,18 @@ def test_stored_settings_not_readable_said(planner):
         if lost == ['*']:
             with open(stored_file() + '.unreadable') as f:
                 assert f.read() == content
-        plan, _ = rpc('planner.plan', {'area_id': 'a'})
-        said = [w for w in plan['warnings'] if w.startswith('stored settings not readable')]
-        assert said == ['stored settings not readable, planned without them: %s' % (
-            'all (the file)' if lost == ['*'] else 'turn_radius')]
-        if lost == ['*']:
-            assert rpc('planner.settings.set', {'overlap': 0.1})[1] is None
-            assert node.rpc_settings()['stored_unreadable'] == []
-    assert planner.rpc_settings()['stored_unreadable'] == []
+        plan, error = rpc('planner.plan', {'area_id': 'a'})
+        if not refused:
+            said = [w for w in plan['warnings'] if w.startswith('stored settings not readable')]
+            assert said == ['stored settings not readable, planned without them: turn_radius']
+            continue
+        assert plan is None and error[0] == -32602 and 'size stored before' in error[1], error
+        assert 'planner.settings.set' in error[1] and stored_file() in error[1]
+        with pytest.raises(rospy.ServiceException, match='size stored before'):
+            node.handle(request())
+        assert rpc('planner.settings.set', body)[1] is None
+        assert node.rpc_settings()['stored_unreadable'] == []
+        check(node.handle(request()))
 
 
 def test_only_the_stored_setting_that_doesnt_fit_left_out(planner):

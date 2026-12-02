@@ -84,6 +84,12 @@ Set them in the MowBite app, on the planner's own settings page or over OpenMowe
 no new image needed. They're kept in `/home/openmower/ros/mowbite_planner_settings.json` and used from the next plan
 on. An interrupted area whose plan changes starts again.
 
+**Stored settings not readable** (a damaged file, or a value this version doesn't take): the planner plans without
+them and says which (`planner.settings` `stored_unreadable`, every plan's warnings), a damaged file is kept beside it as
+`mowbite_planner_settings.json.unreadable`. Where your mower's size may be among them, it plans nothing (the mower
+doesn't mow) till you store it again: on the settings page or with `planner.settings.set`, or remove the file and
+restart the planner (the settings are back at their defaults then).
+
 **Settings page:** `http://<mower>:8090` (`MOWBITE_WEB_PORT` in the stack's `.env`, `0` turns it off). Every setting
 with a short help, for all areas or one area's own, an obstacle's own gap (tap it on the map), and a preview of the
 plan with what's left unmowed. An area's settings and an obstacle's gap go into OpenMower's map, the map before is
