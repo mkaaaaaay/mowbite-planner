@@ -600,6 +600,7 @@ class PlannerCore:
         self.file = settings_file
         # swapped as a whole, a plan never sees half of a change
         self.current = self.defaults
+        self.unreadable = False  # (the settings file there but not read: a copy of it kept, read_stored)
         stored = self.read_stored()
         # (one a newer version stored: left out, the rest still counts)
         unknown = sorted(set(stored) - set(PlannerConfig.names()) - set(NODE_SETTINGS) - set(limits.INTERNAL) -
@@ -966,7 +967,17 @@ class PlannerCore:
             return stored
         except (OSError, ValueError) as e:
             self.logwarn('MowBite Planner: stored settings not readable (%s): %s', self.file, e)
+            self.unreadable = True
+            try:  # (kept as it was: the next settings written replace it)
+                shutil.copyfile(self.file, self.file + '.unreadable')
+            except OSError:
+                pass
             return {}
+
+    def stored_unreadable(self):
+        """The names of the stored settings not taken (left out: not readable as such, or not going with the others),
+        '*' where the file isn't readable; [] where all are."""
+        return (['*'] if self.unreadable else []) + sorted(self.left_out)
 
     def write_stored(self, stored):
         if not self.file:
@@ -1065,6 +1076,7 @@ class PlannerCore:
         with self.plans_lock:  # (a mow's plans kept: under way or paused, an area whose plan changes starts again)
             job_open = bool(self.pinned)
         return {'settings': out, 'own_angle': current.own_angle, 'file': self.file or None, 'job_open': job_open,
+                'stored_unreadable': self.stored_unreadable(),
                 'angle_steps': steps, 'angle_mows': mows,
                 'angle_turned': steps * current.base.angle_increment, 'finished_mows': self.angle['finished'],
                 'remote': house or {'reachable': False, 'arch': None, 'code_match': False, 'stack_match': False,
@@ -1220,7 +1232,7 @@ class PlannerCore:
                     raise PlanningError('the settings stored before (%s) don\'t go with the mower: %s' % (
                         ', '.join(sorted(self.left_out)), e))
                 raise
-            self.left_out = {}
+            self.left_out, self.unreadable = {}, False
             self.write_stored(current.stored)
             # (leftovers_auto changes no plan, the rest of stored is in the others)
             changed = current._replace(stored=None, leftovers_auto=None) != \
@@ -1661,13 +1673,17 @@ class PlannerCore:
     def driven(self, cfg, boundary=(), bodies=()):
         """(cfg, []) or, where drive slope or reverse or back_out is ignored here (drive_ignored, back_out_ignored) or
         recorded_loop for the area of boundary (recorded_loop_ignored; bodies: plan_coverage's), (cfg with drive
-        forward, back_out or recorded_loop off, why for the plan's warnings)."""
+        forward, back_out or recorded_loop off, why for the plan's warnings); the stored settings not taken said too
+        (stored_unreadable)."""
+        lost = self.stored_unreadable()
+        lost = ['stored settings not readable, planned without them: %s' % ', '.join(
+            'all (the file)' if n == '*' else n for n in lost)] if lost else []
         drive = self.drive_ignored() if cfg.drive != 'forward' else ''
         out = self.back_out_ignored() if cfg.back_out else ''
         quiet = out and 'back_out' not in self.current.stored  # (the default where the robot doesn't back up: no word)
         loop = self.recorded_loop_ignored(body_known(bodies, boundary)) if cfg.recorded_loop else ''
         if not drive and not out and not loop:
-            return cfg, []
+            return cfg, lost
         said = out and not quiet
         told = ['; '.join(['drive %s ignored: %s' % (cfg.drive, drive)] * bool(drive) +
                           ['back_out ignored: %s' % out] * bool(said))] * bool(drive or said) + \
@@ -1675,7 +1691,7 @@ class PlannerCore:
         if told:
             self.logwarn_throttle(60, 'MowBite Planner: ' + '; '.join(told))
         return cfg.with_overrides(dict({'drive': 'forward'} if drive else {}, **{'back_out': False} if out else {},
-                                       **{'recorded_loop': False} if loop else {})), told
+                                       **{'recorded_loop': False} if loop else {})), told + lost
 
     @staticmethod
     def told(plan, why):

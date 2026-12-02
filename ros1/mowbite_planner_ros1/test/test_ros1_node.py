@@ -3251,6 +3251,28 @@ def test_map_of_another_shape(planner):
     assert rpc('planner.drive')[1] is not None
 
 
+def test_stored_settings_not_readable_said(planner):
+    """Stored settings not taken: planner.settings says which (stored_unreadable, '*' for the whole file, kept as it was
+    beside it), so does every plan's warnings; once settings are stored again, none."""
+    for content, lost in (('not json', ['*']), ('{"turn_radius": -2, "overlap": 0.2}', ['turn_radius'])):
+        with open(stored_file(), 'w') as f:
+            f.write(content)
+        node = node_module.MowbitePlannerRos1()
+        send_map(the_map())
+        assert node.rpc_settings()['stored_unreadable'] == lost
+        if lost == ['*']:
+            with open(stored_file() + '.unreadable') as f:
+                assert f.read() == content
+        plan, _ = rpc('planner.plan', {'area_id': 'a'})
+        said = [w for w in plan['warnings'] if w.startswith('stored settings not readable')]
+        assert said == ['stored settings not readable, planned without them: %s' % (
+            'all (the file)' if lost == ['*'] else 'turn_radius')]
+        if lost == ['*']:
+            assert rpc('planner.settings.set', {'overlap': 0.1})[1] is None
+            assert node.rpc_settings()['stored_unreadable'] == []
+    assert planner.rpc_settings()['stored_unreadable'] == []
+
+
 def test_only_the_stored_setting_that_doesnt_fit_left_out(planner):
     """One stored setting that doesn't go: only it left out, the others count; a change keeps it in the file (or says
     why not)."""
