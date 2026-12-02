@@ -35,6 +35,10 @@ STAND_TRIM = 0.5
 PHASE_SETTLE = 1.0
 GYRO_CALM = 0.03
 GYRO_HOLD = 0.1
+# wheels spinning: in a turn the ticks turning over SPIN_W rad/s while the gyro stays under GYRO_CALM (both over
+# SPIN_SMOOTH s), their turn there not the body's (left out of Turn.wheels)
+SPIN_W = 0.1
+SPIN_SMOOTH = 0.25
 # the ticks' way to the twist's that's believed (else the ticks aren't taken: their signs or count off)
 TICKS_FIT = (0.5, 2.0)
 # headings: from the first or last HEADING_M m of a run, HEADING_POINTS points at least (a piece's too). Turns:
@@ -312,8 +316,19 @@ def _turn(odo: Odometry, t0: float, t1: float, before: Optional[int], after: Opt
     omega = float(th[-1] - th[0])
     if abs(omega) < TURN_MIN or float(th.max() - th.min()) > abs(omega) + TURN_BACK:
         return None
-    wheels = None if odo.wheels is None else float(odo.wheel_turn(t1) - odo.wheel_turn(t0))
+    wheels = None if odo.wheels is None else _gripped(odo, times)
     return Turn(t0, t1, before, after, omega, wheels, float(np.abs(np.diff(odo.dist(times))).sum()))
+
+
+def _gripped(odo: Odometry, times: np.ndarray) -> float:
+    """The wheels' turn over times, without where they spin (SPIN_W) and the gyro stays calm."""
+    steps = np.diff(odo.wheel_turn(times))
+    if not odo.gyro:
+        return float(steps.sum())
+    mid, half = (times[1:] + times[:-1]) / 2, SPIN_SMOOTH / 2
+    gyro = (odo.turn(mid + half) - odo.turn(mid - half)) / SPIN_SMOOTH
+    wheels = (odo.wheel_turn(mid + half) - odo.wheel_turn(mid - half)) / SPIN_SMOOTH
+    return float(steps[(np.abs(gyro) >= GYRO_CALM) | (np.abs(wheels) <= SPIN_W)].sum())
 
 
 def _settled(odo: Odometry, t0: float, t1: float, forward: bool) -> Optional[float]:

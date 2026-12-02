@@ -328,6 +328,17 @@ def test_fixed_unknown(tmp_path, fixed, why):
     assert set(calibread.NAMES) == set(calib.VALUES)
 
 
+def test_spinning_wheels(tmp_path):
+    """MowBite OS starting a turn on the spot again (a stop, then its wheels turning without the body): their turn
+    left out of the wheel distance, the antenna and the gyro's scale as without it."""
+    errs = []
+    for seed in range(2):
+        m = one_mower(seed, stall=1.5)
+        result = run(tmp_path, m)
+        errs.append(errors(m, result))
+        assert abs(result['info']['gyro_scale'] / m.gyro_scale - 1) < 0.005
+    within(errs, always=list(TARGETS))
+
 def test_cut_off(tmp_path, capsys):
     """Without the end line (its writer gone: ended, crashed, cut off in the middle of the stream or not) refused with
     why, no evaluation; interim (still recorded) and cut (asked for: OpenMower's node after a restart) read up to there,

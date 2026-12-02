@@ -70,7 +70,8 @@ class Mower:
     def true_wheel_distance(self, spin=True):
         return self.wheel_distance / (1 - (self.spin_slip if spin else self.arc_slip))
 
-    def step(self, v_cmd, w_cmd):
+    def step(self, v_cmd, w_cmd, grip=True):
+        """One DT on; grip false: the wheels turn on the spot, the body stays (spinning wheels)."""
         tpm, wd = self.basis
         speeds = []
         for target in (v_cmd - w_cmd * wd / 2, v_cmd + w_cmd * wd / 2):
@@ -87,6 +88,8 @@ class Mower:
         moving = abs(gl) + abs(gr) > 0.005
         spin = min(1.0, max(0.0, 1 - 2 * abs(v) / (abs(gl) + abs(gr)))) if moving else 0.0
         w = (gr - gl) / self.wheel_distance * (1 - (self.turn_slip * spin + self.arc_slip * (1 - spin)))
+        if not grip:
+            v = w = 0.0
         extra = np.zeros(2)
         if spin > 0.5:
             if not self.spinning:  # (a pivot of its own and a bit more or less slip each turn on the spot)
@@ -137,13 +140,21 @@ class Mower:
             raise RuntimeError('the line never ends')
         self.mark('line', 'end')
 
-    def spin(self, angle, rate=0.3, accel=0.6):
+    def spin(self, angle, rate=0.3, accel=0.6, stall=0.0):
+        """angle rad on the spot; stall: halfway it stops (2 s) and its wheels turn stall s at 0.4 rad/s without
+        the body (MowBite OS starting the turn again after NOT_TURNING)."""
         self.mark('spin_left' if angle > 0 else 'spin_right', 'start')
         start, sign, cmd = self.th, math.copysign(1.0, angle), 0.0
         least = (self.deadzone + 0.01) / self.speed / (self.basis[1] / 2)
         for _ in range(int(600 / DT)):
             if abs(self.th - start) >= abs(angle):
                 break
+            if stall and abs(self.th - start) >= abs(angle) / 2:
+                for _ in range(int(round(2.0 / DT))):
+                    self.step(0.0, 0.0)
+                for _ in range(int(round(stall / DT))):
+                    self.step(0.0, sign * 0.4, grip=False)
+                stall, cmd = 0.0, 0.0
             want = min(rate, max(least, math.sqrt(2 * accel * (abs(angle) - abs(self.th - start)))))
             cmd = min(want, cmd + accel * DT)
             self.step(0.0, sign * cmd)
@@ -232,9 +243,9 @@ class Mower:
         return path
 
 
-def program(seed, line=3.0, **kw):
+def program(seed, line=3.0, stall=0.0, **kw):
     """MowBite OS's program (the Tron's): a stand, four times a line, a stand, 540 deg on the spot (left at the far end,
-    right at the start), a stand."""
+    right at the start; stall: its wheels spinning in each, see Mower.spin), a stand."""
     rng = np.random.RandomState(1000 + seed)
     kw.setdefault('ticks', 1000.0 * (1 + rng.uniform(-0.03, 0.03)))
     kw.setdefault('wheel_distance', 0.40 * (1 + rng.uniform(-0.03, 0.03)))
@@ -246,7 +257,7 @@ def program(seed, line=3.0, **kw):
     for i in range(4):
         m.line(line, 0.2, 0.1)
         m.stand(5)
-        m.spin(3 * math.pi if i % 2 == 0 else -3 * math.pi, 0.3)
+        m.spin(3 * math.pi if i % 2 == 0 else -3 * math.pi, 0.3, stall=stall)
         m.stand(5)
     return m
 
