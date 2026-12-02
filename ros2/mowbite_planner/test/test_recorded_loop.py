@@ -16,6 +16,7 @@ from mowbite_planner import PlannerConfig, PlanningError, plan_coverage  # noqa:
 from mowbite_planner import remote  # noqa: E402
 from mowbite_planner.config import LANE, PERIMETER, RECORDED_OFF, RECORDED_SLACK  # noqa: E402
 from mowbite_planner.export import to_trace_json  # noqa: E402
+from mowbite_planner.footprint import SPIN  # noqa: E402
 from mowbite_planner.geometry import inset  # noqa: E402
 from mowbite_planner.mathutil import Pose2D, angle_diff  # noqa: E402
 from mowbite_planner.report import check_plan, rules  # noqa: E402
@@ -376,3 +377,36 @@ def test_measured_in_its_own_space():
     out = [Pose2D(p.x + 0.03 * math.sin(p.yaw), p.y - 0.03 * math.cos(p.yaw), p.yaw) if m else p
            for p, m in zip(plan.poses, mild)]
     assert metrics.plan_body(dataclasses.replace(plan, poses=out), ref)['ring_out'] > 0
+
+
+# a lawn with a 45 degree corner; the Tron's outline
+TIP = [(0.0, 0.0), (10.0, 0.0), (10.0, 7.0), (7.0, 7.0)]
+TRON = dict(robot_width=0.47, robot_front=0.605, robot_rear=0.12, turn_radius=0.44, mower_width=0.281,
+            robot_outline=((0.605, -0.15), (0.605, 0.15), (0.54, 0.235), (-0.12, 0.235), (-0.12, -0.235),
+                           (0.54, -0.235)))
+
+
+def far_ends(plan):
+    """Where the ways onto the recorded loop start and the ways off it end: the indices of those poses."""
+    out = set()
+    for name in plan.recorded_loops:
+        segs = [s for s in plan.segments if s.kind == PERIMETER and s.source == name]
+        out |= {segs[0].start} if segs[0].maneuver == 'lead' else set()
+        out |= {segs[-1].end} if segs[-1].maneuver == 'lead' else set()
+    return out
+
+
+@pytest.mark.parametrize('spin_margin', [0.0, 0.05])
+def test_turned_as_anywhere_where_its_ways_meet_the_drives(spin_margin):
+    """Where a way onto the loop starts and one off it ends the mower drives as anywhere: turning on the spot there
+    keeps edge_margin and spin_margin as on any drive, not only where the body was while recording."""
+    cfg = PlannerConfig(perimeter_passes=3, recorded_loop=True, recorded_loop_margin=0.03, edge_margin=0.0,
+                        spin_margin=spin_margin, turn_on_spot=False, **TRON)
+    plan = plan_coverage(TIP, [], cfg, start=(0.9, 0.8, 1.0))
+    fp, ends, n = plan_footprint(plan, blade=False), far_ends(plan), len(plan.poses)
+    mild = on_recorded(plan.segments, plan.recorded_loops, n)
+    assert plan.recorded_loops and ends and not any(mild[i] for i in ends)
+    turns = [i for e in ends for i in (e, e + 1) if 0 < i < n and i not in plan.section_starts
+             and angle_diff(plan.poses[i - 1].yaw, plan.poses[i].yaw) > SPIN]
+    assert all(fp.fits_turn(plan.poses[i].x, plan.poses[i].y, plan.poses[i - 1].yaw, plan.poses[i].yaw) for i in turns)
+    assert body_out(plan.poses, plan.segments, plan.section_starts, fp, recorded_footprint(plan)) == []

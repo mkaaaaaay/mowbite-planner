@@ -97,11 +97,18 @@ def _backwards(segments: List[SegmentInfo], n: int) -> List[bool]:
 
 def on_recorded(segments: Sequence, names, n: int) -> List[bool]:
     """For each of n poses whether it's the recorded loop's (recorded_loop; names: its pieces, CoveragePlan's
-    recorded_loops): of a PERIMETER segment of one of them, its ways on and off too."""
-    out = [False] * n
+    recorded_loops): of a PERIMETER segment of one of them, its ways on and off too, but not where a way on starts and
+    one off ends: there the mower drives as anywhere (turning on the spot with spin_margin too)."""
+    out, ends = [False] * n, {}
     for seg in segments if names else ():
         if seg.kind == PERIMETER and seg.source in names:
             out[seg.start:seg.end + 1] = [True] * (seg.end + 1 - seg.start)
+            ends[seg.source] = (ends.get(seg.source, (seg,))[0], seg)
+    for first, last in ends.values():
+        if first.maneuver == 'lead':
+            out[first.start] = False
+        if last.maneuver == 'lead':
+            out[last.end] = False
     return out
 
 
