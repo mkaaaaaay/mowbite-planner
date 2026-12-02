@@ -731,6 +731,7 @@ def test_transit_by_its_margins(make, monkeypatch):
     assert len(asked) > 1 and all('as_recorded' not in kw for kw in asked)
 
 
+@fake_only
 def test_transit_kept_to_the_map_or_strict(make, monkeypatch):
     """~/plan_transit: an obstacle of none of the map's (to 1 mm) the largest margin of its obstacles off, said; without
     a map every line drawn hard and no margins of their own, said (Master 02.12.)."""
@@ -754,6 +755,7 @@ def test_transit_kept_to_the_map_or_strict(make, monkeypatch):
     assert asked[-1]['margins'] == [0.5] and 'largest margin' not in got.message and 'no map' not in got.message
 
 
+@fake_only
 def test_stored_settings_not_readable_body_given(make, tmp_path):
     """The planner's stored settings not readable: said (stored_unreadable), but planned, the body's size is
     robot.geometry's here (Master 02.12.: no plan only where it may have been among them)."""
