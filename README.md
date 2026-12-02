@@ -7,6 +7,8 @@ edges and obstacles, not just its middle.
 **Still experimental.** In use on three mowers so far, among them a YardForce NX60i and a John Deere Tango E5. It
 mows, but expect rough edges and settings that still change.
 
+The planner is part of MowBite. More on the [MowBite website](https://mowbite.com).
+
 ## What you get
 
 - Loops along the edge and around beds and trees, then straight lanes.
