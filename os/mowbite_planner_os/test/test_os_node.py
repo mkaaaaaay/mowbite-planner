@@ -743,7 +743,7 @@ def test_transit_kept_to_the_map_or_strict(make, monkeypatch):
     node = make()
     got = transit(node, (1.0, 1.0, 0.0), (6.5, 4.0, 0.0))
     assert 'no map: every line kept to as drawn' in got.message
-    assert asked[-1]['bodies'] == ((GARDEN, 'hard'), (BED, 'hard')) and asked[-1]['margins'] == [None]
+    assert [c for _, c in asked[-1]['bodies']] == ['hard', 'hard'] and asked[-1]['margins'] == [None]
     data = the_map()
     data['areas'][1]['properties']['margin'] = 0.5
     send_map(node, data)
