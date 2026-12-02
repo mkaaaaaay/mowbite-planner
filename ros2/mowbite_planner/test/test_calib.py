@@ -273,6 +273,61 @@ def test_one_more_round(tmp_path, monkeypatch):
     assert not calib._more('ticks_per_m', 928.1, 4.0) and not calib._more('ticks_per_m', 928.1, math.inf)
 
 
+
+def test_fixed_not_counted(tmp_path, monkeypatch):
+    """A value fixed on the mower (the header's fixed): skipped (no value, old kept, its own reason), neither for
+    ready nor for one_more_round; the rest as without it."""
+    m = one_mower(0)
+    path = m.recording(str(tmp_path / 'r.jsonl.gz'))
+    fixed = one_mower(0).recording(str(tmp_path / 'f.jsonl.gz'), header={'fixed': ['antenna_offset_y']})
+    monkeypatch.setitem(calib.FLOOR, 'antenna_offset_y', 0.02)  # (left and right far apart: never fit)
+    plain = evaluate(path)
+    assert not plain['ready'] and values(plain)['antenna_offset_y']['quality'] == 'poor'
+    result = evaluate(fixed)
+    got = values(result)['antenna_offset_y']
+    assert result['ready'] and 'antenna_offset_y' not in result['one_more_round']
+    assert got['skipped'] and got['value'] is None and not got['ok'] and got['warning'] == calib.FIXED
+    assert got['old'] == m.params['antenna_offset_y'] and got['sigma'] is None
+    assert [v for v in result['values'] if v['name'] != 'antenna_offset_y'] == \
+        [v for v in plain['values'] if v['name'] != 'antenna_offset_y']
+    assert not [w for w in result['warnings'] if 'fixed' in w]
+    assert evaluate(one_mower(0).recording(str(tmp_path / 'n.jsonl.gz'), header={'fixed': []})) == plain
+
+
+def test_fixed_contradicted(tmp_path):
+    """A fixed value the drive says is off by over 2 sigma: a warning with the estimate and its sigma."""
+    m = one_mower(0)
+    m.params = dict(m.params, antenna_offset_y=0.10)  # (the truth 0.02)
+    result = evaluate(m.recording(str(tmp_path / 'r.jsonl.gz'), header={'fixed': ['antenna_offset_y']}))
+    said = [w for w in result['warnings'] if w.startswith('antenna_offset_y is fixed at 0.1')]
+    assert len(said) == 1, result['warnings']
+    estimate, sigma = (float(x) for x in re.search(r'the drive says ([-0-9.]+) \+- ([0-9.]+) m', said[0]).groups())
+    assert abs(estimate - 0.02) < 0.02 and 0 < sigma < 0.04 and abs(estimate - 0.10) > 2 * sigma
+    assert values(result)['antenna_offset_y']['warning'] == calib.FIXED
+
+
+def test_fixed_apart_is_other_settings(tmp_path):
+    """Recordings with other values fixed are not evaluated together (SAME); none and [] are the same."""
+    p0 = one_mower(0).recording(str(tmp_path / '0.jsonl.gz'))
+    p1 = one_mower(1).recording(str(tmp_path / '1.jsonl.gz'), header={'fixed': ['antenna_offset_y']})
+    result = evaluate([p0, p1])
+    assert result['based_on']['recordings'] == 1
+    assert result['warnings'][0] == '1 older recording left out: taken with other settings than the newest (fixed)'
+    p2 = one_mower(1).recording(str(tmp_path / '2.jsonl.gz'), header={'fixed': []})
+    assert evaluate([p0, p2])['based_on']['recordings'] == 2
+
+
+@pytest.mark.parametrize('fixed, why', [
+    (['antenna_offset_z'], 'fixed: antenna_offset_z is not a value'),
+    ('antenna_offset_y', 'fixed is not a list'),
+    ([1], 'fixed: 1 is not a value'),
+])
+def test_fixed_unknown(tmp_path, fixed, why):
+    with pytest.raises(CalibError, match=why):
+        calibread.read(written(tmp_path, header=dict(HEADER, fixed=fixed)))
+    assert set(calibread.NAMES) == set(calib.VALUES)
+
+
 def test_cut_off(tmp_path, capsys):
     """Without the end line (its writer gone: ended, crashed, cut off in the middle of the stream or not) refused with
     why, no evaluation; interim (still recorded) and cut (asked for: OpenMower's node after a restart) read up to there,

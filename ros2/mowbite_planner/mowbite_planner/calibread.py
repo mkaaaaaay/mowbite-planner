@@ -23,6 +23,8 @@ PHASES = ('stand', 'align', 'line', 'spin_left', 'spin_right')
 EDGES = ('start', 'end')
 ENDS = ('stop', 'enough', 'time', 'size', 'error')
 PARAMS = ('ticks_per_m', 'wheel_distance_m', 'antenna_offset_x', 'antenna_offset_y')
+# the values evaluated (calib.VALUES), the names the header's fixed may give (the ones fixed on the mower)
+NAMES = PARAMS + ('imu_roll', 'imu_pitch')
 # the numbers of the data lines kept (t too), the ones checked only, the ones that may be null or left out
 COLUMNS = {'gps': ('x', 'y', 'acc'), 'imu': ('gx', 'gy', 'gz', 'ax', 'ay', 'az'), 'ticks': ('l', 'r'),
            'twist': ('v', 'w'), 'cmd': ('v', 'w')}
@@ -110,6 +112,12 @@ def _header(line: dict) -> dict:
         raise CalibError('line 1: ticks_source must be one of %s' % ', '.join(TICKS_SOURCES))
     if not isinstance(line.get('wheel_ticks', True), bool):
         raise CalibError('line 1: wheel_ticks is not true or false')
+    fixed = line.get('fixed', [])
+    if not isinstance(fixed, list):
+        raise CalibError('line 1: fixed is not a list')
+    for name in fixed:
+        if name not in NAMES:
+            raise CalibError('line 1: fixed: %s is not a value (%s)' % (str(name)[:24], ', '.join(NAMES)))
     return line
 
 
@@ -132,6 +140,8 @@ class Recording:
         self.ticks_source = header.get('ticks_source', 'counter')
         # (false: the platform has none, the wheel distance isn't measured on it)
         self.wheel_ticks = header.get('wheel_ticks', True)
+        # (the values fixed on the mower: a copy of its setting, none given: none)
+        self.fixed = sorted(set(header.get('fixed', [])))
         self.columns = {}
         for kind, cols in data.items():
             t = np.array(cols['t'], dtype=float)

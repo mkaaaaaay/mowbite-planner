@@ -32,6 +32,9 @@ gyro, odometry), their runs, turns and stands together for the values and their 
 wheel ticks on the platform (the header's wheel_ticks false) the wheel distance is skipped (not counted for ready).
 one_more_round: the values not ready yet that one more drive like these likely makes fit (sigma at most MORE times
 what they need; not where the antenna's left and right turns are that far apart, more turns don't shrink that).
+Values fixed on the mower (the header's fixed, a copy of MowBite OS's setting): skipped like one not measured (no
+value, not counted for ready nor one_more_round), their estimate worked out all the same, a warning where it's over
+FIXED_APART sigma off the fixed value.
 sigma: bootstrap over runs and turns. quality good: sigma <= target / 4, fair: <= target / 2, else poor and no value,
 nor one without the least data (MIN). ok: a value within its fixed limits (VALUES).
 """
@@ -74,10 +77,13 @@ MIN = {
 # why the wheel distance isn't offered without ticks (not counted for ready), on a platform without them (skipped)
 NO_TICKS = 'no wheel ticks recorded: the wheel distance comes only from them'
 SKIPPED = 'not measured on this platform (no wheel ticks)'
+# why a value fixed on the mower isn't offered, its estimate this many sigma off it that warns
+FIXED = 'fixed on this mower: not changed by the calibration'
+FIXED_APART = 2.0
 # recordings evaluated together at most (the newest), the header fields they agree in (the settings they were taken
 # with), sigma this many times over what a value needs at most for one more drive to likely do (one as long: / sqrt 2)
 MAX_RECORDINGS = 4
-SAME = ('source', 'mode', 'params', 'basis', 'imu', 'imu_frame', 'ticks_source', 'wheel_ticks')
+SAME = ('source', 'mode', 'params', 'basis', 'imu', 'imu_frame', 'ticks_source', 'wheel_ticks', 'fixed')
 MORE = 1.4
 # bootstrap draws and its seed; a wheel difference that warns, arcs vs on the spot that warn, a tilt of the IMU that
 # warns on OpenMower; places within PLACE_R m are one, two headings PLACE_TURN apart at one tell the slope from the tilt
@@ -117,7 +123,7 @@ def _more(name: str, value: float, sigma: float, fixed: float = 0.0) -> bool:
 def _entry(name: str, value: Optional[float], sigma: Optional[float], old, why: Optional[str]) -> dict:
     unit, target, relative, (low, high), large = VALUES[name]
     entry = {'name': name, 'value': None, 'unit': unit, 'old': old, 'sigma': None, 'quality': 'poor', 'ok': False,
-             'warning': why or 'no estimate', 'skipped': why == SKIPPED}
+             'warning': why or 'no estimate', 'skipped': why in (SKIPPED, FIXED)}
     if value is None or sigma is None or not math.isfinite(sigma):
         return entry
     yard, floor = _yard(name, value)
@@ -316,8 +322,15 @@ class _Pool:
         self.odo = types.SimpleNamespace(wheels=None if any(f.odo.wheels is None for f in fits) else True)
 
 
+def _settings(rec: Recording) -> dict:
+    """The header's fields SAME (fixed as read: none given the same as [])."""
+    got = {k: rec.header.get(k) for k in SAME}
+    got['fixed'] = sorted(set(rec.header.get('fixed') or []))
+    return got
+
+
 def _same(rec: Recording) -> str:
-    return json.dumps({k: rec.header.get(k) for k in SAME}, sort_keys=True)
+    return json.dumps(_settings(rec), sort_keys=True)
 
 
 def _ended(rec: Recording, interim: bool, cut: bool) -> List[str]:
@@ -344,8 +357,8 @@ def _together(recs: List[Recording], warnings: List[str]) -> List[Recording]:
     while k > 0 and _same(recs[k - 1]) == _same(recs[-1]):
         k -= 1
     if k:
-        before, now = recs[k - 1].header, recs[-1].header
-        changed = [n for n in SAME if n != 'params' and before.get(n) != now.get(n)] + \
+        before, now = _settings(recs[k - 1]), _settings(recs[-1])
+        changed = [n for n in SAME if n != 'params' and before[n] != now[n]] + \
             [n for n in PARAMS if before['params'][n] != now['params'][n]]
         warnings.append('%d older recording%s left out: taken with other settings than the newest (%s)' % (
             k, '' if k == 1 else 's', ', '.join(changed)))
@@ -402,10 +415,14 @@ def evaluate(path, interim: bool = False, cut: bool = False) -> dict:
         if sv_draws is None else _wheels(rec, pool, need, rng, sv_draws, counted, warnings)
     estimates.update(_antenna(pool, need, rng))
     estimates.update(_tilt([(r, fit, stands) for r, _, fit, stands, _ in fits], need, info, warnings))
+    for name in names:
+        if name in rec.fixed:
+            _fixed(name, estimates[name], old[name], warnings)
+            estimates[name] = FIXED
     values = [_entry(n, *(estimates[n][:2] if isinstance(estimates[n], tuple) else (None, None)), old[n],
                      None if isinstance(estimates[n], tuple) else estimates[n]) for n in names]
     wanted = [v for v in values if (not v['name'].startswith('imu_') or rec.imu_frame in (None, 'base_link')) and
-              v['warning'] not in (NO_TICKS, SKIPPED)]
+              v['warning'] not in (NO_TICKS, SKIPPED, FIXED)]
     newest = fits[-1]
     _info(rec, newest[2], info)
     info['ticks_source'] = rec.ticks_source if newest[1].L is not None else None
@@ -421,6 +438,20 @@ def evaluate(path, interim: bool = False, cut: bool = False) -> dict:
     return dict(result, ready=all(v['ok'] for v in wanted), values=values, one_more_round=more,
                 based_on={'m': round(float(sum(s.length for s in used) * pool.sv), 1),
                           'turns': round(turned / (2 * math.pi), 1), 'runs': len(used), 'recordings': len(fits)})
+
+
+def _fixed(name: str, estimate, old, warnings: List[str]) -> None:
+    """A warning where a value fixed on the mower is over FIXED_APART sigma (at its floor at least) off the drive's
+    estimate."""
+    if not isinstance(estimate, tuple) or not math.isfinite(estimate[1]) or isinstance(old, bool) or \
+            not isinstance(old, (int, float)):
+        return
+    value, sigma = estimate[:2]
+    sigma = max(sigma, _yard(name, value)[1])
+    if abs(value - old) > FIXED_APART * sigma:
+        digits, unit = DIGITS[name], VALUES[name][0]
+        warnings.append('%s is fixed at %g, but the drive says %.*f +- %.*f %s: is it set right?' % (
+            name, old, digits, value, digits + 1, sigma, unit))
 
 
 def _info(rec: Recording, fit: Fit, info: dict) -> None:
