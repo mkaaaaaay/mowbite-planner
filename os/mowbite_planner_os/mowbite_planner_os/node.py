@@ -112,10 +112,11 @@ from mowbite_msgs.msg import MapStatus, MqttPublish, RpcError, RpcMethods, RpcRe
 from mowbite_msgs.srv import ReplaceMap
 from mowbite_planner import core
 from mowbite_planner import node as base
-from mowbite_planner.config import INTERNAL, RETIRED, CoveragePlan, PlannerConfig, PlanningError
+from mowbite_planner.config import (DRAWN_HARD, INTERNAL, MAX_BLADE_OFFSET, RETIRED, CoveragePlan, PlannerConfig,
+                                    PlanningError)
 from mowbite_planner.footprint import Footprint
 from mowbite_planner.geometry import polygons
-from mowbite_planner.mapfile import _areas, area_settings, areas_for, bodies_for, margins_for
+from mowbite_planner.mapfile import _areas, _number, _props, area_settings, areas_for, bodies_for, margins_for
 from mowbite_planner.mathutil import Pose2D, quaternion_to_yaw
 from mowbite_planner.progress import Stopped, stoppable
 from mowbite_planner.space import build_space, margins_of
@@ -621,8 +622,7 @@ class OsNode(base.MowbitePlannerNode):
         temporary = [base.xy(poly) for poly in request.temporary_obstacles]
         passing = [base.xy(poly) for poly in request.temporary_passing]
         limit = self.search_limit()
-        data = self.core.current_map() if self.core is not None else None
-        bodies, margins = bodies_for(data, drivable + obstacles), margins_for(data, obstacles)
+        bodies, margins = self.of_the_map(drivable, obstacles, cfg, said)
 
         def way(a, b, passing=()):
             began = time.monotonic()
@@ -688,14 +688,11 @@ class OsNode(base.MowbitePlannerNode):
         drive_on = [(float(p.position.x), float(p.position.y),
                      quaternion_to_yaw(p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w))
                     for p in request.drive_on]
+        bodies, margins = self.of_the_map(drivable, obstacles, cfg, said)
         warnings = said + base.float32_warnings([*drivable, *obstacles])
         for w in warnings:
             self.get_logger().warning(w)
         limit = self.search_limit()
-        # (the body each one was recorded with, drawn or not, and each obstacle's own margin, from the map by its
-        # outline)
-        data = self.core.current_map() if self.core is not None else None
-        bodies, margins = bodies_for(data, drivable + obstacles), margins_for(data, obstacles)
         try:
             # (the limit looked at where the search checks the body, progress.check: it ends there with Stopped)
             with stoppable(lambda: 0.0 < limit <= time.monotonic() - began):
@@ -740,6 +737,29 @@ class OsNode(base.MowbitePlannerNode):
             said.extend(told)
         return self.core.bound(cfg.with_overrides({
             n: getattr(asked, n) for n in PlannerConfig.names() if getattr(asked, n) != getattr(plain, n)}))
+
+    def of_the_map(self, drivable, obstacles, cfg: PlannerConfig,
+                   said: List[str]) -> Tuple[tuple, List[Optional[float]]]:
+        """(bodies, margins) of a transit's rings from the map by their outlines (to 1 mm): the body each one was
+        recorded with, drawn or not, each obstacle's own margin. An obstacle of none of the map's the largest margin
+        of its obstacles (Master 02.12.); without a map every ring drawn hard and no margins of their own (nothing the
+        map would loosen). What of that onto said."""
+        data = self.core.current_map() if self.core is not None else None
+        rings = list(drivable) + list(obstacles)
+        if data is None:
+            if self.core is not None:
+                said.append('no map: every line kept to as drawn, the obstacles obstacle_margin off')
+            return tuple((ring, DRAWN_HARD) for ring in rings), [None] * len(obstacles)
+        margins = margins_for(data, obstacles)
+        lost = [i for i, a in enumerate(areas_for(data, obstacles)) if a is None]
+        own = [_number(_props(a).get('margin')) for a in _areas(data) if _props(a).get('type') == 'obstacle']
+        largest = max((m for m in own if m is not None and 0.0 <= m <= MAX_BLADE_OFFSET), default=None)
+        if lost and largest is not None and largest > cfg.obstacle_margin:
+            for i in lost:
+                margins[i] = largest
+            said.append(f'{len(lost)} of the obstacles no obstacle of the map (to 1 mm): the largest margin of its '
+                        f'obstacles kept to ({largest:.2f} m)')
+        return bodies_for(data, rings), margins
 
     def strictest(self, cfg: PlannerConfig, drivable) -> Tuple[PlannerConfig, List[str]]:
         """cfg with the strictest of TRANSIT_STRICT that the map's areas with the drivable rings' outlines have (each

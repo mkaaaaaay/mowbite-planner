@@ -546,6 +546,7 @@ def test_plan_transit_code(make, monkeypatch):
         assert re.findall(r'^#   ([A-Z_]+) ', f.read(), re.M) == list(transit_route.CODES)
     assert transit(make(None), (1.0, 1.0, 0.0), (6.5, 4.0, 0.0)).code == 'NOT_READY'
     node = make()
+    send_map(node, the_map())
     res = transit(node, (1.0, 1.0, 0.0), (6.5, 4.0, math.pi / 2))
     assert res.success and res.code == ''
     assert transit(node, (1.0, 1.0, 0.0), (6.5, 4.0, math.pi / 2), max_outside=os_module.MAX_OUTSIDE_ASKED).success
@@ -590,10 +591,14 @@ def test_transit_search_limit(make, monkeypatch):
     def way(res):
         return [(ps.pose.position.x, ps.pose.position.y, ps.pose.orientation.z, ps.pose.orientation.w)
                 for ps in res.path.poses]
-    want = transit(make(), *ask)
+
+    def mapped(node):
+        send_map(node, the_map())
+        return node
+    want = transit(mapped(make()), *ask)
     assert want.success
     for role in ({}, {'role': 'transit', 'node_name': 'mowbite_planner_transit'}):
-        node = make(transit_search_limit=1e-9, **role)
+        node = mapped(make(transit_search_limit=1e-9, **role))
         res = transit(node, *ask)
         assert not res.success and res.code == 'SEARCH_LIMIT' and not res.path.poses
         assert res.message == 'planning the transit failed: no way found in 1e-09 s (transit_search_limit)'
@@ -604,7 +609,7 @@ def test_transit_search_limit(make, monkeypatch):
         got = transit(node, *ask)
         assert got.success and way(got) == way(want)
     # (its clock from when it took the request, looked at in the search: a search that takes long ends)
-    node = make(transit_search_limit=0.3)
+    node = mapped(make(transit_search_limit=0.3))
     real = os_module.plan_transit
     checks = []
 
@@ -724,6 +729,29 @@ def test_transit_by_its_margins(make, monkeypatch):
     assert not gets_to(Pose2D(2.0, 2.5, 0.0))
     assert gets_to.key == {'os': os_module.os_code()}
     assert len(asked) > 1 and all('as_recorded' not in kw for kw in asked)
+
+
+def test_transit_kept_to_the_map_or_strict(make, monkeypatch):
+    """~/plan_transit: an obstacle of none of the map's (to 1 mm) the largest margin of its obstacles off, said; without
+    a map every line drawn hard and no margins of their own, said (Master 02.12.)."""
+    asked = []
+
+    def spy(start, goal, *args, **kw):
+        asked.append(kw)
+        raise PlanningError('no way')
+    monkeypatch.setattr(os_module, 'plan_transit', spy)
+    node = make()
+    got = transit(node, (1.0, 1.0, 0.0), (6.5, 4.0, 0.0))
+    assert 'no map: every line kept to as drawn' in got.message
+    assert asked[-1]['bodies'] == ((GARDEN, 'hard'), (BED, 'hard')) and asked[-1]['margins'] == [None]
+    data = the_map()
+    data['areas'][1]['properties']['margin'] = 0.5
+    send_map(node, data)
+    moved = [(x + 0.002, y) for x, y in BED]
+    got = transit(node, (1.0, 1.0, 0.0), (6.5, 4.0, 0.0), obstacles=(moved,))
+    assert asked[-1]['margins'] == [0.5] and 'the largest margin of its obstacles kept to (0.50 m)' in got.message
+    got = transit(node, (1.0, 1.0, 0.0), (6.5, 4.0, 0.0))
+    assert asked[-1]['margins'] == [0.5] and 'largest margin' not in got.message and 'no map' not in got.message
 
 
 # a lawn a hedge parts: no way from one side to the other
