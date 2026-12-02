@@ -155,8 +155,9 @@ DOCK_REACH = 1.0
 TIMING_RUNS = 10
 # s planner.leftovers' arm lasts: mower_logic's plans in that time are the leftovers', until that job is finished
 LEFTOVERS_ARMED = 900.0
-# s it lasts once mower_logic got one of them, where the job they went to has no id (an id binds them to that job: its
-# JOB_COMPLETE or JOB_RESET ends them, another job's STATE too; a new map or settings end them either way)
+# s it lasts once mower_logic got one of them at most (an id binds them to the job they went to: its JOB_COMPLETE or
+# JOB_RESET ends them, another job's STATE too; a new map or settings end them either way). Both on a steady clock
+# (time.monotonic, the wall clock after a restart: no longer than these from then on either)
 LEFTOVERS_JOB = 6 * 3600.0
 # m2, an unmowed piece planner.leftovers counts (complete.LEAST_MOWED)
 LEFT_PIECE = 0.02
@@ -649,7 +650,11 @@ class PlannerCore:
         self.timing_lock = threading.Lock()
         self.timing = self.read_timing()
         self.served = collections.deque(maxlen=64)
-        # planner.leftovers armed: {'until': when it ends (None: with its job), 'plans': {area id: its leftovers' plan or
+        # whether the robot got a plan since the last JOB_COMPLETE (only then the job's leftovers_auto sends it out),
+        # the ids of the jobs finished last (a JOB_COMPLETE once a job)
+        self.handed, self.finished_jobs = False, collections.deque(maxlen=32)
+        self.boot = os.urandom(8).hex()  # (this run's: the steady clock's times of armed leftovers are its own)
+        # planner.leftovers armed: {'until': when it ends (unix s), 'steady': (boot, when on time.monotonic), 'plans': {area id: its leftovers' plan or
         # None}, 'served': the robot got one of them, 'job': the id of the job it got them in (None: none known),
         # 'key': the map and settings they're of (armed_key)}, kept over a restart
         self.armed = self.read_armed()
@@ -1132,6 +1137,14 @@ class PlannerCore:
                 self.job_change.notify_all()
             self.armed_job(job_id)
             return
+        if event.get('type') == 'JOB_COMPLETE':
+            job_id = event.get('job_id') or ''
+            if job_id and job_id in self.finished_jobs:
+                self.loginfo('MowBite Planner: job %s finished already, its JOB_COMPLETE again changes nothing', job_id)
+                return
+            if job_id:
+                self.finished_jobs.append(job_id)
+            handed, self.handed = self.handed, False
         if event.get('type') in ('JOB_RESET', 'JOB_COMPLETE'):
             self.unpin()  # (the job's plans aren't resumed any more)
             refused, self.refused_job = self.refused_job, None
@@ -1157,7 +1170,7 @@ class PlannerCore:
             return
         with self.job_change:
             self.job = event.get('job_id') or ''
-        self.drive_thread = threading.Thread(target=self.after_mow, args=(event.get('job_id'), time.time()),
+        self.drive_thread = threading.Thread(target=self.after_mow, args=(event.get('job_id'), time.time(), handed),
                                              daemon=True)
         self.drive_thread.start()
         base = self.current.base
@@ -1400,8 +1413,8 @@ class PlannerCore:
             with self.set_lock, self.lock:
                 same = self.current is current and self.map == data
                 if same:
-                    self.keep_armed({'until': time.time() + LEFTOVERS_ARMED, 'plans': plans, 'served': False,
-                                     'job': None, 'key': self.armed_key(data)})
+                    self.keep_armed(self.lasting({'plans': plans, 'served': False, 'job': None,
+                                                  'key': self.armed_key(data)}, LEFTOVERS_ARMED))
             if not same:  # (they'd be the old map's or settings')
                 raise PlanningError('the map or the settings changed meanwhile: not armed')
             self.loginfo('MowBite Planner: leftovers armed for %.0f s: %s', LEFTOVERS_ARMED, ', '.join(
@@ -1409,20 +1422,23 @@ class PlannerCore:
                     p.stats['leftovers']['area'], p.stats['leftovers']['passes'])) for i, p in plans.items()))
         armed = self.armed
         return {'file': os.path.basename(path), 'files': [os.path.basename(f) for f in files], 'areas': out,
-                'armed': 0.0 if not armed else LEFTOVERS_JOB if armed['until'] is None else
-                max(0.0, round(armed['until'] - time.time(), 1))}
+                'armed': 0.0 if not armed else round(self.armed_left(armed), 1)}
 
     def rpc_drive(self, params):
         if not params and self.drive is not None:
             return self.drive
         return self.drive_check(params.get('job_id'), params.get('file'), params.get('area_id'))
 
-    def after_mow(self, job_id, ended=None):
+    def after_mow(self, job_id, ended=None, handed=True):
         """What follows a finished mow (ended: when, unix s): its planner.drive and timing, then with leftovers_auto
-        what it left."""
+        what it left (handed: where the robot got a plan for it, else not)."""
         self.track_written(job_id)
         self.drive_after(job_id, ended)
         if not self.current.leftovers_auto:
+            return
+        if not handed:
+            self.loginfo('MowBite Planner: no plan went to the mower for job %s, its leftovers not mowed by itself',
+                         job_id or '(no id)')
             return
         try:
             self.leftovers_after(job_id)
@@ -1456,7 +1472,7 @@ class PlannerCore:
                          LEFTOVERS_AUTO_MIN)
             return
         held = ''
-        while self.armed is armed and not armed['served'] and time.time() < (armed['until'] or math.inf):
+        while self.armed is armed and not armed['served'] and self.armed_left(armed) > 0.0:
             if self.mower_ready():
                 why = self.held()
                 if not why:
@@ -1868,15 +1884,14 @@ class PlannerCore:
         without one, see armed_job; the same again while it runs, it asks again when it goes on after a break or a
         restart)."""
         armed = self.armed
-        if armed is not None and armed['until'] is not None and time.time() > armed['until']:
+        if armed is not None and self.armed_left(armed) <= 0.0:
             armed = None
             self.keep_armed(None)
         if armed is None or job is None:
             return False, None
         if mowing and not armed['served']:
-            job_id = self.job or None
-            armed.update(served=True, job=job_id, until=None if job_id else time.time() + LEFTOVERS_JOB)
-            self.keep_armed(armed)
+            armed.update(served=True, job=self.job or None)
+            self.keep_armed(self.lasting(armed, LEFTOVERS_JOB))
         return True, armed['plans'].get(job.area_id)
 
     def armed_job(self, job_id):
@@ -1885,10 +1900,10 @@ class PlannerCore:
         armed = self.armed
         if armed is None or not armed['served'] or not job_id:
             return
-        if armed['until'] is not None and time.time() > armed['until']:
+        if self.armed_left(armed) <= 0.0:
             self.keep_armed(None)
         elif armed['job'] is None:
-            armed.update(job=job_id, until=None)
+            armed.update(job=job_id)
             self.keep_armed(armed)
         elif armed['job'] != job_id:
             self.loginfo('MowBite Planner: the leftovers armed gone, job %s isn\'t theirs (%s)', job_id, armed['job'])
@@ -1939,13 +1954,28 @@ class PlannerCore:
         except Exception as e:  # noqa: BLE001 - a broken or old file: none
             self.logwarn('MowBite Planner: the leftovers armed before not readable: %s: %s', type(e).__name__, e)
             return None
-        if armed is None or armed['until'] is not None and time.time() > armed['until']:
+        if armed is None:
+            return None
+        # (the wall clock from now on, no longer than they'd last armed now: it may have gone back meanwhile)
+        armed = self.lasting(armed, min(armed['until'] - time.time(), LEFTOVERS_JOB if armed['served'] else
+                                        LEFTOVERS_ARMED))
+        if self.armed_left(armed) <= 0.0:
             return None
         self.loginfo('MowBite Planner: the leftovers armed before the restart still are (job %s)', armed['job'])
         return armed
 
+    def lasting(self, armed, seconds):
+        """armed lasting seconds from now on (until, and steady: this run's time.monotonic)."""
+        return dict(armed, until=time.time() + seconds, steady=(self.boot, time.monotonic() + seconds))
+
+    def armed_left(self, armed):
+        """s armed lasts still: by the steady clock where it's this run's, else the wall clock."""
+        boot, steady = armed.get('steady') or (None, 0.0)
+        return steady - time.monotonic() if boot == self.boot else armed['until'] - time.time()
+
     def serve(self, area_id, plan):
         """plan went to the robot for area_id (None: an outline of no area): the next finished job's (time_after)."""
+        self.handed = True
         try:
             self.served.append((time.time(), area_id, self.estimate(plan)))
         except Exception as e:  # noqa: BLE001 - the estimate must not keep the plan from the robot

@@ -7,6 +7,7 @@ import dataclasses
 import hashlib
 import importlib.machinery
 import importlib.util
+import itertools
 import json
 import logging
 import math
@@ -1764,13 +1765,16 @@ def test_leftovers_auto(planner, monkeypatch):
             runs.append([])
         else:
             runs[-1] += [p[:2] for p in full['poses'][seg['start']:seg['end'] + 1]]
-    track_file('mown', [(True, run) for run in runs if run])
-    track_file('all', [(True, [p[:2] for p in full['poses']])])
+    tracks = {'mown': [(True, run) for run in runs if run], 'all': [(True, [p[:2] for p in full['poses']])]}
     state, status, start = '/mower_logic/current_state', '/ll/mower_status', 'mower_logic:idle/start_mowing'
     idle = node_module.HighLevelStatus(state_name='IDLE', is_charging=True)
+    jobs = itertools.count()
 
-    def finished(job):
-        """A mow of that job finished: the actions the node sent after it."""
+    def finished(track):
+        """A mow (a job of its own, it got a plan) with that track finished: the actions the node sent after it."""
+        job = '%s%d' % (track, next(jobs))
+        track_file(job, tracks[track])
+        planner.handed = True
         rospy.published.clear()
         rospy.subscribers['/xbot_monitoring/mqtt_publish'](node_module.MqttPublish(
             topic='events/json', payload=json.dumps({'type': 'JOB_COMPLETE', 'job_id': job})))
@@ -1847,10 +1851,12 @@ def test_track_read_when_the_job_ended(planner, monkeypatch):
     assert not planner.drive_thread.is_alive() and len(planner.drive['areas']['a']['places']) == 1
     # a job that doesn't end in time: its track as it is
     monkeypatch.setattr(core, 'TRACK_WAIT', 0.2)
-    send('JOB_COMPLETE', job_id='job1')
+    track_file('job2', [(False, [(1.0, 5.0)]), (True, inside)])
+    send('STATE', state='MOWING', job_id='job2')
+    send('JOB_COMPLETE', job_id='job2')
     planner.drive_thread.join(60.0)
     assert not planner.drive_thread.is_alive()
-    assert any(level == 'warn' and 'job job1 not ended' in line for level, line in rospy.log)
+    assert any(level == 'warn' and 'job job2 not ended' in line for level, line in rospy.log)
 
 
 def test_planner_drive(planner):
@@ -3083,7 +3089,8 @@ def test_armed_leftovers_bound_to_their_job(planner):
     assert planner.armed_plan(job('b'), mowing=False) == (True, None) and not planner.armed['served']
     mower_event(type='STATE', job_id='j1')
     assert planner.armed_plan(job('a')) == (True, 'left')
-    assert planner.armed['served'] and planner.armed['job'] == 'j1' and planner.armed['until'] is None
+    assert planner.armed['served'] and planner.armed['job'] == 'j1'
+    assert planner.armed['until'] <= time.time() + core.LEFTOVERS_JOB
     again = node_module.MowbitePlannerRos1()
     assert again.armed['job'] == 'j1'
     send_map(the_map())
@@ -3094,6 +3101,63 @@ def test_armed_leftovers_bound_to_their_job(planner):
     mower_event(type='STATE', job_id='j2')
     assert again.armed is None
     assert not os.path.exists(os.path.join(again.plans_dir, core.ARMED_FILE))
+
+
+def test_job_complete_once_a_job(planner, monkeypatch):
+    """leftovers_auto: a JOB_COMPLETE sends the mower out for the leftovers only where it got a plan since the one
+    before, and once for a job: one again of the same job changes nothing at all, nor does one of no job."""
+    rpc('planner.settings.set', {'robot_width': 0.4, 'robot_front': 0.43, 'robot_rear': 0.14, 'edges': 'recorded',
+                                 'leftovers_auto': True})
+    send_map(the_map())
+    after = []
+    monkeypatch.setattr(planner, 'leftovers_after', after.append)
+
+    def done(job_id=None):
+        mower_event(**dict(type='JOB_COMPLETE', **({'job_id': job_id} if job_id else {})))
+        planner.drive_thread.join(60.0) if planner.drive_thread else None
+
+    done('j1')  # (no plan went to the mower)
+    assert after == [] and any('no plan went to the mower for job j1' in line for _, line in rospy.log)
+    planner.handle(request())
+    done('j2')
+    assert after == ['j2']
+    rospy.log.clear()
+    thread = planner.drive_thread
+    done('j2')
+    assert after == ['j2'] and planner.drive_thread is thread
+    assert any('job j2 finished already' in line for _, line in rospy.log)
+    done()  # (no plan since j2's)
+    assert after == ['j2']
+    planner.handle(request())
+    done()
+    assert after == ['j2', None]
+
+
+def test_armed_leftovers_on_a_steady_clock(planner, monkeypatch):
+    """Armed leftovers last LEFTOVERS_ARMED by the steady clock, the wall clock going back makes them last no longer;
+    served, LEFTOVERS_JOB at most though bound to their job. After a restart by the wall clock, no longer than they'd
+    last armed then."""
+    send_map(the_map())
+    job = lambda area_id: types.SimpleNamespace(area_id=area_id)  # noqa: E731
+    key = planner.armed_key(planner.map)
+    planner.keep_armed(planner.lasting({'plans': {'a': 'left'}, 'served': False, 'job': None, 'key': key},
+                                       core.LEFTOVERS_ARMED))
+    now, steady = time.time(), time.monotonic()
+    monkeypatch.setattr(core.time, 'time', lambda: now - 3600.0)
+    assert planner.armed_plan(job('a'), mowing=False) == (True, 'left')
+    monkeypatch.setattr(core.time, 'monotonic', lambda: steady + core.LEFTOVERS_ARMED + 1.0)
+    assert planner.armed_plan(job('a'), mowing=False) == (False, None) and planner.armed is None
+    monkeypatch.undo()
+    planner.keep_armed(planner.lasting({'plans': {'a': 'left'}, 'served': False, 'job': None, 'key': key},
+                                       core.LEFTOVERS_ARMED))
+    mower_event(type='STATE', job_id='j1')
+    assert planner.armed_plan(job('a')) == (True, 'left') and planner.armed['job'] == 'j1'
+    assert planner.armed_left(planner.armed) <= core.LEFTOVERS_JOB
+    # (written before a restart, the wall clock gone back an hour since)
+    planner.keep_armed({'until': time.time() + 3600.0 + 100.0, 'plans': {'a': 'left'}, 'served': False, 'job': None,
+                        'key': key, 'steady': ('before', 0.0)})
+    again = node_module.MowbitePlannerRos1()
+    assert again.armed['until'] <= time.time() + core.LEFTOVERS_ARMED
 
 
 def test_settings_page_host(planner):
