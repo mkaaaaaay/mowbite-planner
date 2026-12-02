@@ -377,6 +377,22 @@ def test_no_way_over_keep_out_areas():
     assert plan.body_space.intersection(deep).area < 1e-6
 
 
+@pytest.mark.parametrize('offset', [-1.0, -0.2])
+def test_no_further_out_than_the_outline_without_the_body(offset):
+    """A negative perimeter_offset without the mower's size set: the centre no further out than the outline (where it
+    drove recording), the first loop on it, said in the warnings; one not past it as asked, nothing said."""
+    lawn = rect(0, 0, 10, 6)
+    cfg = PlannerConfig(**dict(MOWER, perimeter_offset=offset))
+    plan = plan_coverage(lawn, [], cfg, start=(1, 1, 0.0))
+    assert all(Polygon(lawn).buffer(1e-6).covers(Point(p.x, p.y)) for p in plan.poses)
+    assert min(Polygon(lawn).exterior.distance(Point(p.x, p.y)) for p in plan.poses) < 0.01
+    assert f'perimeter_offset {offset:.2f}: the first loop with the mower\'s centre on the outline, no further out' in \
+        plan.warnings
+    inside = plan_coverage(lawn, [], cfg.with_overrides({'perimeter_offset': 0.0}), start=(1, 1, 0.0))
+    assert not [w for w in inside.warnings if w.startswith('perimeter_offset')]
+    assert inside.poses == plan.poses
+
+
 def test_keep_out_areas_without_the_body():
     """Without the mower's size set an area to keep out of in the lawn is left out too: the centre keeps centre_offset
     off its line as off an obstacle's, nothing goes over it."""

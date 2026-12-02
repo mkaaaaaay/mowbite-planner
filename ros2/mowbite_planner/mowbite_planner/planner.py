@@ -469,7 +469,7 @@ def _plan_coverage(boundary: Sequence[Sequence[float]], obstacles: Sequence[Sequ
     route, start_xy = _new_route(cfg, space, footprint, rings_of, passes, start, end, boundary)
     if space.recorded_off:
         route.warnings.append('recorded_loop ignored: ' + space.recorded_off)
-    route.warnings += shapeless(obstacles, space.area)
+    route.warnings += shapeless(obstacles, space.area) + [cfg.offset_floored] * bool(cfg.offset_floored)
     if mowed is None:
         mow_parts(route, rings_of, passes, zones, narrow, [ring for kind, ring in rings(space.free) if kind == 'hole'],
                   start_xy, _point(end), {id(lane): f'cell-{pi}-{ci}' for pi, (_, cells) in enumerate(passes)

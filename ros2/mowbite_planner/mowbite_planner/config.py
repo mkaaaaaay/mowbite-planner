@@ -223,9 +223,10 @@ class PlannerConfig:
     finished_mows: int = 0  # all of them so far, the ROS 1 node counts them (see perimeter_direction)
     # m, the first perimeter loop runs this far inside the outline. None: mower_width / 2, the blade's edge
     # on the outline. OpenMower records outlines driving the mower's centre along the edge and uses 0,
-    # negative goes outside the outline (OpenMower's outline_offset allows that too). With the body checked the
-    # first loop keeps edge_margin + simplify_tolerance off the lines (hard edges: half the body's width more, see
-    # blade_loop_offset): less changes nothing there
+    # negative goes outside the outline (OpenMower's outline_offset allows that too), the mower's centre no further out
+    # than the outline though (where it drove recording; offset_floored). With the body checked the first loop keeps
+    # edge_margin + simplify_tolerance off the lines (hard edges: half the body's width more, see blade_loop_offset):
+    # less changes nothing there
     perimeter_offset: Optional[float] = None
     # m, radius of the turns between lanes, and no arc of a turn, a drive or a loop out is tighter (min_turn_radius):
     # where none fits the drives turn on the spot instead (with the body checked a drive's corner gets a tighter arc
@@ -469,14 +470,23 @@ class PlannerConfig:
         """m, how far inside the outline (and off the obstacles) the blade's centre runs on the first loop:
         first_loop_offset, further in where the centre keeps edge_margin off the line (the body checked, and
         simplify_tolerance: the simplified line may lie that much further out; hard edges: half the body's width more)
-        or the body (robot_width, hard edges) wouldn't fit there."""
+        or the body (robot_width, hard edges) wouldn't fit there; else the centre no further out than the line."""
         if self.body:
             keep = self.edge_margin + self.simplify_tolerance + self.wall_half
         elif self.robot_width is not None and self.edges == 'hard':
             keep = 0.5 * self.robot_width
         else:
             keep = 0.0
-        return max(self.first_loop_offset, keep - abs(self.blade_offset)) if keep > 0 else self.first_loop_offset
+        return max(self.first_loop_offset, keep - abs(self.blade_offset))
+
+    @property
+    def offset_floored(self) -> str:
+        """The plan's warning where perimeter_offset would take the centre past the outline (no further out than that,
+        blade_loop_offset), '' where it doesn't."""
+        if self.first_loop_offset >= -abs(self.blade_offset) - 1e-9 or self.blade_loop_offset > -abs(self.blade_offset):
+            return ''
+        return 'perimeter_offset %.2f: the first loop with the mower\'s centre on the outline, no further out' % (
+            self.perimeter_offset)
 
     @property
     def centre_offset(self) -> float:
