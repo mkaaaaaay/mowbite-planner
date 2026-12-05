@@ -59,6 +59,11 @@ VIAS = 6
 # m, how deep the body may stick out of where it was while the edges were recorded (the recording room, see leave_edge)
 # at a start or goal closer to an edge than its margins: further, the mower and the map don't go together
 START_DEPTH = 0.05
+# m, how much deeper the body may be in an obstacle than where it was while recording it at a start (slid into it) for
+# the way out of there to turn on the spot (no deeper in anywhere, leave_edge's inside); further, straight on only
+START_INTO = 0.15
+# m2 of the body in an obstacle past that at a start for it to count (_plan_transit's stuck)
+STUCK = 1e-6
 # m along the line it stands by at most the way out of such a start goes first, where turning there sticks out
 ALONG = 3.0
 # the headings the way out of such a start tries turning to on the spot, this far apart
@@ -289,8 +294,13 @@ def _sweeps(room: Footprint, x: float, y: float, yaw0: float, yaw1: float) -> bo
     return True
 
 
+def _into(space: Any, inside: Any, deep: float) -> Any:
+    """space and deep m more into inside (the obstacles), nowhere else."""
+    return polygonal(union([space, space.buffer(deep + 1e-4, QUAD_SEGS).intersection(inside)]))
+
+
 def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Sequence[XY]], max_outside: float,
-               step: float, edges: Any = None, off: Any = None) -> Tuple[Optional[List[Pose2D]], str]:
+               step: float, edges: Any = None, off: Any = None, inside: Any = None) -> Tuple[Optional[List[Pose2D]], str]:
     """(the poses from at to where the body fits as ever, clear: the last one, ''), or (None, why not): for a start
     closer to an edge than its margins, the body staying where it was while the edges were recorded (room; past the
     areas' edges at most as deep out of it as at at, START_DEPTH at most, never into an obstacle or a temporary one:
@@ -298,24 +308,35 @@ def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Se
     turning (OUT_STEP apart, the closest to its heading first) then straight on, max_outside m at most (as far as
     the body fits as ever from where it first does); where none of those fits, first along the line of rings closest
     to at (the way at faces along it, as far beside it as at), ALONG m at most, from each of its points so. fits:
-    the body's Footprint of the ways (room no matter, its corners)."""
+    the body's Footprint of the ways (room no matter, its corners). inside (the obstacles, a start's): where the body
+    is in one further than room has, it may be that deep in them all along (_into), no deeper; turning only where that's
+    START_INTO at most, else straight on only."""
     body, edges = fits.body(at.x, at.y, at.yaw), room if edges is None else edges
     deep = _depth(edges, body)
     if deep > START_DEPTH:
         return None, f'the body is {_depth(room, body):.2f} m inside an obstacle or past an edge of the map'
-    loose = Footprint(loose_room(edges, room, Polygon() if off is None else off, deep), fits.corners)
+    space = loose_room(edges, room, Polygon() if off is None else off, deep)
+    into = 0.0
+    if inside is not None and not inside.is_empty and not Footprint(space, fits.corners).fits_pose(at.x, at.y, at.yaw):
+        into = _depth(space, body)
+        space = _into(space, inside, into)
+    turning = into <= START_INTO
+    loose = Footprint(space, fits.corners)
     if not loose.fits_pose(at.x, at.y, at.yaw):
         into = _depth(loose.space, body)  # (0 where the obstacle is narrower than the body there: no number then)
         much = f'{into:.2f} m ' if into >= 0.01 else ''
         return None, f'the body is {much}inside an obstacle or past an edge of the map'
 
-    swept = loose if off is None else Footprint(loose_room(edges, room, off, deep + SWEEP_OUT), fits.corners)
+    over = None if off is None else loose_room(edges, room, off, deep + SWEEP_OUT)
+    if into > 0:
+        over = _into(loose.space if over is None else over, inside, into + SWEEP_OUT)
+    swept = loose if over is None else Footprint(over, fits.corners)
 
     def turned(x: float, y: float, yaw0: float, yaw1: float) -> bool:
         return loose.fits_turn(x, y, yaw0, yaw1) and _sweeps(swept, x, y, yaw0, yaw1)
 
     def straight(x: float, y: float, yaw: float) -> Optional[List[Pose2D]]:
-        turns = _headings(yaw)
+        turns = _headings(yaw) if turning else [yaw]
         for h in turns:
             check()  # (a planning stopped from outside ends here, progress.stoppable)
             if angle_diff(h, yaw) > 1e-9 and not turned(x, y, yaw, h):
@@ -338,6 +359,8 @@ def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Se
     got = straight(at.x, at.y, at.yaw)
     if got is not None:
         return got, ''
+    if not turning:
+        return None, f'the body is {into:.2f} m inside an obstacle, straight on it doesn\'t get out'
     # along the line closest to at: from the stretch closest to it on, the way at faces along it
     best = None
     for ring in rings:
@@ -835,6 +858,18 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
         q = nearest_points(space, Point(p))[0]
         return math.hypot(q.x - p[0], q.y - p[1]), math.atan2(q.y - p[1], q.x - p[0])
 
+    def recorded() -> Tuple[Any, Any, Any, Any]:
+        # where the body was while the edges were recorded (with the obstacles, without), the obstacles and temporary
+        # ones, the obstacles but the temporary ones
+        if 'recorded' not in planners:
+            seen = temporary_polygons(temporary)
+            mapped = union([clean_polygon(o) for o in obstacles])
+            planners['recorded'] = (
+                recording_room(drivable, obstacles, cfg, bodies, temporary),
+                recording_room(drivable, [], cfg, bodies),
+                union([mapped] + seen), polygonal(mapped.difference(union(seen))) if seen else mapped)
+        return planners['recorded']
+
     def by_the_edge(at: Pose2D, goal: bool) -> Tuple[Optional[List[Pose2D]], str]:
         # where the body doesn't fit at a start or goal (at), the way out of there (leave_edge; to the goal mirrored: at
         # turned round, the body too, the way back the other way round), or None and why not (as before where the
@@ -845,12 +880,7 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
             return None, (f'lies {far:.2f} m outside the drivable areas' if far > 0 else
                           f'lies where the body sticks out of the drivable areas, {what} too') + \
                 f' (max_outside {max_outside} m)'
-        if 'recorded' not in planners:
-            planners['recorded'] = (
-                recording_room(drivable, obstacles, cfg, bodies, temporary),
-                recording_room(drivable, [], cfg, bodies),
-                union([clean_polygon(o) for o in obstacles] + temporary_polygons(temporary)))
-        room, edges, off = planners['recorded']
+        room, edges, off, inside = recorded()
         fits = footprint if not goal else \
             Footprint(footprint.space, tuple((-x, -y) for x, y in footprint.corners), footprint.spin_margin)
         if goal:
@@ -859,7 +889,7 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
         def test(p: XY, yaw: float) -> bool:
             return transit.is_free([p]) and fits.fits_pose(p[0], p[1], yaw)
         rings = [[(float(p[0]), float(p[1])) for p in r] for r in list(drivable) + list(obstacles) + list(temporary)]
-        got, why = leave_edge(at, room, fits, test, rings, max_outside, step, edges, off)
+        got, why = leave_edge(at, room, fits, test, rings, max_outside, step, edges, off, None if goal else inside)
         if got is None:
             if why.startswith('the body is'):
                 return None, f'{why}, no way out is planned from there'
@@ -871,8 +901,11 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
 
     # the start: where the body fits, straight ahead or towards the closest point (turning there, the body checked)
     s, s_yaw = (float(start[0]), float(start[1])), normalize_angle(float(start[2]))
-    way_in, in_yaw = first_clear(s, s_yaw, 1.0), s_yaw
-    if way_in is None:
+    # (the body further in an obstacle than where it was while recording it: no stretch unchecked, by_the_edge)
+    stuck = footprint is not None and bool(obstacles) and not footprint.fits_pose(s[0], s[1], s_yaw) and \
+        footprint.body(s[0], s[1], s_yaw).intersection(recorded()[3]).difference(recorded()[0]).area > STUCK
+    way_in, in_yaw = (None if stuck else first_clear(s, s_yaw, 1.0)), s_yaw
+    if way_in is None and not stuck:
         far, yaw = closest(s)
         if far > 0 and (footprint is None or footprint.fits_pose(s[0], s[1], s_yaw) and footprint.fits_turn(
                 s[0], s[1], s_yaw, yaw)):

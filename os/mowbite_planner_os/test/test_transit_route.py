@@ -494,14 +494,43 @@ def test_cut_plan():
 
 
 def test_start_too_deep():
-    # the body further into the bed than where it was while recording (START_DEPTH): no way, the start out of the map
-    with pytest.raises(PlanningError, match=r'the start \(5.00, 2.15\): the body is 0.1[45] m inside an obstacle or '
-                       'past an edge of the map, no way out is planned from there') as e:
-        transit((5.0, 2.15, 0.0), (1.0, 1.0), obstacles=[BED], max_outside=0.3)
+    # the body further into the bed than where it was while recording (START_INTO): no way, the start out of the map
+    with pytest.raises(PlanningError, match=r'the start \(5.00, 2.25\): the body is 0.2\d m inside an obstacle, '
+                       'straight on it doesn.t get out, no way out is planned from there') as e:
+        transit((5.0, 2.25, 0.0), (1.0, 1.0), obstacles=[BED], max_outside=0.5)
     assert e.value.word == 'START_OUTSIDE'
+    # (a goal as ever: START_DEPTH, nothing of the way out of an obstacle)
     with pytest.raises(PlanningError, match=r'the goal \(5.00, 2.15\): the body is') as e:
         transit((1.0, 1.0, 0.0), (5.0, 2.15, 0.0), obstacles=[BED], max_outside=0.3)
     assert e.value.word == 'GOAL_OUTSIDE'
+
+
+def test_start_in_an_obstacle_gets_out():
+    """The body further into an obstacle than where it was while recording (slid into it), START_INTO at most: the way
+    out of there every pose of it and all it turns over on the spot no deeper in than at the start (turning only
+    START_INTO deep at most), straight on where that gets out; where nothing does no way (mkay 05.12.)."""
+    cfg = PlannerConfig(**TRON)
+    room = transit_route.recording_room(AREAS, [BED], cfg)
+    fits = Footprint(room, cfg.body_outline)
+    # (turned away first; straight on from deeper in: no stretch unchecked before)
+    for start in ((5.0, 2.08, math.radians(195.0)), (5.0, 2.08, math.radians(345.0)), (5.0, 2.0, math.radians(15.0)),
+                  (5.0, 2.16, -math.pi / 2)):
+        deep = transit_route._depth(room, fits.body(*start))
+        assert deep > 0.03
+        t = transit(start, (1.0, 1.0), obstacles=[BED], max_outside=0.3)
+        poses = [Pose2D(*start)] + t.poses
+        for a, b in zip(poses, poses[1:]):
+            assert transit_route._depth(room, fits.body(b.x, b.y, b.yaw)) <= deep + 1e-3, (start, b)
+            if math.hypot(b.x - a.x, b.y - a.y) < 1e-6:
+                turn = normalize_angle(b.yaw - a.yaw)
+                assert max(transit_route._depth(room, fits.body(b.x, b.y, a.yaw + turn * k / 60))
+                           for k in range(61)) <= deep + transit_route.SWEEP_OUT, (start, b)
+        if start[2] == -math.pi / 2:  # (facing out of it: straight on)
+            assert t.spins == []
+    # (along the bed's line: whatever way it turns its rear or front swings further in)
+    with pytest.raises(PlanningError, match=r'the start \(5.00, 2.12\): the body is closer') as e:
+        transit((5.0, 2.12, 0.0), (1.0, 1.0), obstacles=[BED], max_outside=0.3)
+    assert e.value.word == 'START_OUTSIDE'
 
 
 def test_each_obstacles_own_margin():
