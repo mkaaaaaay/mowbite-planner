@@ -112,10 +112,12 @@ python3 -m venv /tmp/venv && /tmp/venv/bin/pip install shapely pytest
 
 Copyright (C) 2026 mkay
 
-[PolyForm Noncommercial 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0), see [LICENSE](LICENSE).
-You may use, change and pass on the planner for any noncommercial purpose. Commercial use needs a separate license
-from the licensor. The planner comes without any warranty. Versions released before this license (up to v0.5.0-beta.1)
-stay under GPL-3.0.
+[GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html) (AGPL-3.0-only), see
+[LICENSE](LICENSE). You may use, change and pass on the planner, also commercially, as long as what you pass on or
+offer over a network stays under the same license with its source. For terms other than the AGPL a separate license
+is available from the licensor, for contact see the profile of [mkaaaaaay](https://github.com/mkaaaaaay). With a
+contribution you give the licensor the right to use it under any terms as well, commercial ones too, and you confirm
+that you may do so. The planner comes without any warranty.
 
 Two folders stay under GPL-3.0, each with its own LICENSE: `ros1/` (the ROS 1 node, built on OpenMower) and `sim/`
 (the simulation, with code ported from OpenMower).
