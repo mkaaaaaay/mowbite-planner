@@ -17,7 +17,7 @@ setup(
     maintainer='mkaaaaaay',
     maintainer_email='mkaaaaaay@users.noreply.github.com',
     description='The MowBite Planner on MowBite OS',
-    license='PolyForm-Noncommercial-1.0.0',
+    license='AGPL-3.0-only',
     extras_require={'test': ['pytest']},
     entry_points={
         'console_scripts': [
