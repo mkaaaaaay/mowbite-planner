@@ -172,3 +172,15 @@ def test_no_body_no_backing_up():
     assert plan.warnings[-1].startswith('drive reverse ignored: no body set')
     with pytest.raises(PlanningError, match='drive must be one of'):
         plan_coverage(AREA, [], cfg.with_overrides({'drive': 'backwards'}))
+
+
+def test_reverse_body_space_where_the_body_was_recording():
+    """reverse: the space the body may take is where the body was while the edges were recorded, as going forwards
+    (the body turned round went the other way round the rings), not mirrored at the corners (Vollanalyse 2,
+    planer01-geometrie-c F1)."""
+    from mowbite_planner.space import build_space
+    shape = [(0, 0), (8, 0), (8, 3), (3, 3), (3, 7), (0, 7)]
+    fwd = PlannerConfig(mower_width=0.18, robot_width=0.40, robot_front=0.43, robot_rear=0.14)
+    rev = backing.settings(fwd.with_overrides({'drive': 'reverse'}))
+    spaces = [build_space(shape, [STUMP], [], [], [], [cfg.obstacle_margin], cfg)[0].body_space for cfg in (fwd, rev)]
+    assert spaces[0].symmetric_difference(spaces[1]).area < 1e-6

@@ -196,6 +196,16 @@ def _body_space(outlines: List[Sequence[Sequence[float]]], away_from: List[Seque
     return wkb.loads(found[1].wkb), found[2]
 
 
+def _turned_round(outlines, away_from, bodies, cfg: PlannerConfig):
+    """outlines, away_from and bodies for _body_space with cfg's body: drive reverse, the body turned round going the
+    other way round the rings (where the mower's body was while they were recorded, not mirrored at their corners)."""
+    if cfg.drive != 'reverse':
+        return outlines, away_from, bodies
+    outlines, away_from = ([list(ring)[::-1] for ring in rings] for rings in (outlines, away_from))
+    return outlines, away_from, [(list(ring)[::-1], corners if isinstance(corners, str) else
+                                  [(-x, -y) for x, y in corners]) for ring, corners in bodies]
+
+
 def recorded_space(outlines: List[Sequence[Sequence[float]]], away_from: List[Sequence[Sequence[float]]],
                    margin_of: List[float], cfg: PlannerConfig, bodies=()):
     """Where the body may be on the recorded loop (recorded_loop): where it was while the edges were recorded
@@ -203,10 +213,7 @@ def recorded_space(outlines: List[Sequence[Sequence[float]]], away_from: List[Se
     margins kept. recorded_loop_margin isn't taken off it: the loop runs that far inside its line, its body's corners
     at a bend of that less far in than where they were (a space that much smaller the loop itself wouldn't fit in).
     drive reverse: the body turned round went the other way. This thread's kept space stays as it was."""
-    if cfg.drive == 'reverse':
-        outlines, away_from = ([list(ring)[::-1] for ring in rings] for rings in (outlines, away_from))
-        bodies = [(list(ring)[::-1], corners if isinstance(corners, str) else [(-x, -y) for x, y in corners])
-                  for ring, corners in bodies]
+    outlines, away_from, bodies = _turned_round(outlines, away_from, bodies, cfg)
     last = getattr(_BODY_SPACE, 'last', None)
     try:
         return _body_space(outlines, away_from, margin_of, dataclasses.replace(cfg, edge_margin=-RECORDED_SLACK),
@@ -414,9 +421,10 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
     free = polygonal(union(p for p in polygons(free) if p.area >= half * half))
     if free.is_empty:
         raise PlanningError('the areas to keep out of cover the whole area')
-    body_space, footprint = _body_space([boundary] + list(drivable) + list(reach_over),
-                                        list(obstacles) + list(keep_out), margin_of, cfg,
-                                        Blade.of(unmowed_space, cfg), bodies) if cfg.body else (None, None)
+    edged, kept_off, held = _turned_round([boundary] + list(drivable) + list(reach_over), list(obstacles) + list(keep_out),
+                                      bodies, cfg)
+    body_space, footprint = _body_space(edged, kept_off, margin_of, cfg, Blade.of(unmowed_space, cfg), held) \
+        if cfg.body else (None, None)
     robot_space = inset(free, centre)
     if robot_space.is_empty:
         raise PlanningError(f'the area is too narrow for a first loop {centre} m inside the outline')
