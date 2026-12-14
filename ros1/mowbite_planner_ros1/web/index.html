@@ -366,6 +366,8 @@ function input(name, e) {
   el.value = v === null || v === undefined ? '' : round(v * k);
   if (e.nullable) el.placeholder = name.startsWith('robot_') ? 'not set' : 'auto';
   el.onchange = () => {
+    // (a number the browser can't read, a decimal comma say, is empty too: not taken, the value stays)
+    if (el.validity.badInput) return mark(name, 'not a number (a decimal point, not a comma)');
     if (el.value.trim() === '') return set(name, e.nullable ? null : e.default);
     const n = Number(el.value) / k;
     set(name, e.type === 'integer' ? Math.round(n) : round(n * 1e6) / 1e6);
