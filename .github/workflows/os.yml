@@ -70,6 +70,8 @@ jobs:
       - env:
           TAG: ${{ needs.guard.outputs.release }}-os
         run: |
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null; then echo "$TAG there already"; exit 0; fi
+          there=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk '{print $1}' | tail -n 1)
+          if [ "$there" = "$GITHUB_SHA" ]; then echo "$TAG there already"; exit 0; fi
+          if [ -n "$there" ]; then echo "::error::$TAG is on $there, not on $GITHUB_SHA: a new release for this one"; exit 1; fi
           git tag "$TAG" "$GITHUB_SHA"
           git push origin "refs/tags/$TAG"
