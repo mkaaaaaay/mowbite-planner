@@ -1891,7 +1891,8 @@ def test_planner_drive(planner):
 def test_planner_drive_openmowers_drives(planner):
     """planner.drive: OpenMower's own drives (the blade off) over the navigation area next to the lawn aren't places,
     out of the lawns and navigation areas they are; the plan's own (the blade on) out of its body_space ever, the
-    navigation area in it (reach_over)."""
+    navigation area in it (reach_over), but with the blade over it (mkay 14.12.: the body may reach over, the blade
+    not)."""
     rpc('planner.settings.set', {'robot_width': 0.4, 'robot_front': 0.43, 'robot_rear': 0.14, 'edges': 'recorded'})
     send_map(the_map())
     over_nav = [(19.0, 2.0), (19.5, 2.0), (20.05, 2.0), (20.1, 2.0), (20.3, 2.0)]
@@ -1901,7 +1902,8 @@ def test_planner_drive_openmowers_drives(planner):
     places = result['areas']['a']['places']
     assert error is None and len(places) == 1 and places[0][1] == -0.4 and places[0][2] > 0.3
     track_file('job3', [(True, over_nav), (True, [(19.0, 6.0), (19.5, 6.0), (20.05, 6.0), (20.3, 6.0)])])
-    assert [p[:2] for p in rpc('planner.drive', {'job_id': 'job3'})[0]['areas']['a']['places']] == [[20.3, 6.0]]
+    assert [p[:2] for p in rpc('planner.drive', {'job_id': 'job3'})[0]['areas']['a']['places']] == \
+        [[20.3, 2.0], [20.3, 6.0]]
 
 
 def test_planner_drive_slope(planner, stub_planner, monkeypatch):
