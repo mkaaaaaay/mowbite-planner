@@ -16,7 +16,7 @@ sys.path[:0] = [os.path.join(HERE, '..'), HERE]
 
 from mowbite_planner import PlannerConfig, PlanningError, plan_coverage  # noqa: E402
 from mowbite_planner import backing  # noqa: E402
-from mowbite_planner.config import LANE, PERIMETER  # noqa: E402
+from mowbite_planner.config import LANE, PERIMETER, TRANSIT  # noqa: E402
 from mowbite_planner.export import fingerprint, plan_pieces  # noqa: E402
 from mowbite_planner.footprint import SPIN_BACK, Footprint  # noqa: E402
 from mowbite_planner.mathutil import Pose2D  # noqa: E402
@@ -184,3 +184,42 @@ def test_reverse_body_space_where_the_body_was_recording():
     rev = backing.settings(fwd.with_overrides({'drive': 'reverse'}))
     spaces = [build_space(shape, [STUMP], [], [], [], [cfg.obstacle_margin], cfg)[0].body_space for cfg in (fwd, rev)]
     assert spaces[0].symmetric_difference(spaces[1]).area < 1e-6
+
+
+def blade_beyond(plan, lawn):
+    """m the blade's disc reaches past lawn at most on the poses it's on."""
+    from shapely.geometry import Point
+    cfg, edge, worst = plan.config, Polygon(lawn), 0.0
+    for s in plan.segments:
+        for p in plan.poses[s.start:s.end + 1] if s.kind != TRANSIT or s.blade else ():
+            at = Point(p.x + cfg.blade_ahead * math.cos(p.yaw), p.y + cfg.blade_ahead * math.sin(p.yaw))
+            d = edge.exterior.distance(at)
+            worst = max(worst, 0.5 * cfg.mower_width + (d if not edge.contains(at) else -d))
+    return worst
+
+
+def test_slope_blade_where_the_lanes_end():
+    """slope: the lanes up and down end where the blade (blade_ahead up the lane of the centre, the body facing up
+    all along) mows them inside the area, as going forwards, not where the centre may go; a path next to it no
+    matter; the blade off an area not to mow next to it (Vollanalyse 2, planer02-bahnen-a F1)."""
+    lawn = [(0.0, 0.0), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)]
+    path, bed = [(0.0, 4.0), (6.0, 4.0), (6.0, 5.0), (0.0, 5.0)], [(0.0, 4.0), (6.0, 4.0), (6.0, 4.6), (0.0, 4.6)]
+    for ahead in (0.0, 0.17):
+        cfg = PlannerConfig(mower_width=0.18, lane_spacing_max=0.15, robot_width=0.41, robot_front=0.43,
+                            robot_rear=0.18, blade_ahead=ahead, angle=math.pi / 2, drive='slope', perimeter_passes=3,
+                            obstacle_passes=-1)
+        for kw in (dict(drivable=[path]), dict(reach_over=[bed], unmowed=[bed])):
+            plan = plan_coverage(lawn, [], cfg, **kw)
+            assert plan.stats['drive'] == 'slope'
+            assert blade_beyond(plan, lawn) <= 0.005, (ahead, kw)
+            assert not check_plan(plan)['blade_over'], (ahead, kw)
+
+
+def test_slope_too_small_refused():
+    """slope where fewer than two lanes are long enough to go up and down: no plan (not one turning between lanes on
+    the slope; mkay 14.12., Vollanalyse 2, planer02-bahnen-a F2)."""
+    small = [(0.0, 0.0), (1.2, 0.0), (1.2, 3.0), (0.0, 3.0)]
+    cfg = PlannerConfig(mower_width=0.18, lane_spacing_max=0.15, robot_width=0.41, robot_front=0.43, robot_rear=0.18,
+                        angle=0.0, drive='slope')
+    with pytest.raises(PlanningError, match='drive slope: too small'):
+        plan_coverage(small, [], cfg)

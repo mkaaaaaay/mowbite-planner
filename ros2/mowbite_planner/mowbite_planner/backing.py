@@ -12,15 +12,18 @@ from typing import Callable, List, Optional, Tuple
 from shapely.geometry import LineString
 
 from .config import DRIVE_SPIN_MARGIN, LANE, TURN, CoveragePlan, PlannerConfig, PlanningError, SegmentInfo
+from .geometry import inset
 from .handover import _lengths
 from .mathutil import Pose2D, normalize_angle
-from .sweep import body_out, on_recorded, plan_footprint, recorded_footprint
+from .sweep import blade_over, body_out, on_recorded, plan_footprint, recorded_footprint
 
 # m along the lane the S takes to get one lane spacing across (longer, flatter, where the body doesn't fit: by
 # SHIFT_MORE up to SHIFT_MAX), m between poses on it
 SHIFT = 0.6
 SHIFT_MORE = 0.2
 SHIFT_MAX = 1.4
+# rad, the S at most this far off the lane's heading at first (lanes further apart than one lane spacing: longer)
+S_STEEP = math.radians(24.0)
 STEP = 0.05
 # m a lane end comes in each time the body doesn't fit there, at most so many times
 TRIM = 0.05
@@ -230,22 +233,31 @@ def _segments(local) -> List[SegmentInfo]:
 
 
 def updown(base: CoveragePlan) -> CoveragePlan:
-    """The lanes of base (planned with settings(cfg) for slope) driven up forwards and down backwards instead, each as
-    long as the body fits (checked as check_plan does), PlanningError where it doesn't. Where fewer than two lanes are
-    long enough for that, base as it is, said in its warnings."""
+    """The lanes of base (planned with settings(cfg) for slope) driven up forwards and down backwards instead, the body
+    facing up the lane all along, each as long as the centre stays where it may go (robot_space), the blade mows it
+    inside the area (blade_ahead up the lane of the centre, where the centre may go going forwards: free_space
+    centre_offset in) and the body fits (checked as
+    check_plan does), PlanningError where it doesn't, the blade reaches over an area not to mow, or fewer than two
+    lanes are long enough for that (mkay 14.12.: no turns between lanes on a slope)."""
     to_lane, to_map = _frame(base.angle)
-    region = base.robot_space if base.robot_space is not None else base.lane_region
+    cfg = base.config
+    ahead = cfg.blade_ahead if cfg is not None else 0.0
+    centres = base.robot_space if base.robot_space is not None else base.lane_region
+    blades = inset(base.free_space, cfg.centre_offset) if base.free_space is not None and cfg is not None else centres
     spans = []
     for v in _lanes(base, to_lane):
-        got = _span(region, v, to_map, to_lane)
+        got, mows = _span(centres, v, to_map, to_lane), _span(blades, v, to_map, to_lane)
+        got = (max(got[0], mows[0] - ahead), min(got[1], mows[1] - ahead)) if got and mows else None
         if got is not None and got[1] - got[0] > 2 * SHIFT + 0.2:
             spans.append([v, got[0], got[1]])
     if len(spans) < 2:
-        return dataclasses.replace(base, warnings=list(base.warnings) + [
-            'drive slope: too small for lanes up and down, planned with turns between the lanes'])
+        raise PlanningError('drive slope: too small for lanes up and down (fewer than two long enough)')
     fp = plan_footprint(base, blade=False)
+    if fp is None:  # (unavailable refuses it without the body before)
+        raise PlanningError('drive slope: no body to check')
     step = min(STEP * 2, base.config.waypoint_spacing or STEP * 2) if base.config else STEP * 2
-    shifts = [SHIFT] * len(spans)
+    shifts = [SHIFT] + [max(SHIFT, 0.5 * math.pi * abs(b[0] - a[0]) / math.tan(S_STEEP))
+                        for a, b in zip(spans, spans[1:])]
     straight = fp.spun(base.config.spin_margin) if fp is not None and base.config else fp
     for _ in range(TRIMS + 1):
         built = [tuple(s) for s in spans]
@@ -286,5 +298,10 @@ def updown(base: CoveragePlan) -> CoveragePlan:
         math.hypot(poses[i + 1].x - poses[i].x, poses[i + 1].y - poses[i].y)
         for s in segments if s.reverse for i in range(s.start, s.end)))
     # (what the planner warns of its own lanes and turns doesn't hold for these)
-    return dataclasses.replace(base, poses=poses, segments=segments, lanes=lanes, perimeter_loops=[], stats=stats,
-                               warnings=[], section_starts=[0], origins={})
+    got = dataclasses.replace(base, poses=poses, segments=segments, lanes=lanes, perimeter_loops=[], stats=stats,
+                              warnings=[], section_starts=[0], origins={})
+    over = blade_over(got)
+    if over:
+        raise PlanningError('drive slope: the blade reaches over an area not to mow at %d poses going up and down the '
+                            'lanes' % len(over))
+    return got
