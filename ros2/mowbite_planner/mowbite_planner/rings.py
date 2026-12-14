@@ -138,6 +138,9 @@ class Loops:
             j = min(fine, key=lambda j: (math.hypot(poses[j].x - target[0], poses[j].y - target[1]), j))
         return poses[j].x, poses[j].y
 
+    def _blade_in(self, ring: List[XY]) -> bool:
+        return self.blade_in.get(id(ring)) is ring
+
     def _flip(self, ring: List[XY], loop: List[XY], hole: bool, kind: str, level: int) -> bool:
         """Whether a loop (ring as rings() gives it, loop: from where it starts) is driven the other way round."""
         direction = self.cfg.perimeter_direction
@@ -146,7 +149,7 @@ class Loops:
         if self.cfg.blade_offset != 0:
             # rings come with the mowable side on the left: the blade goes on the other side, but for the rings
             # driven with the blade on the inner one
-            return (self.cfg.blade_offset > 0) != (self.blade_in.get(id(ring)) is ring)
+            return (self.cfg.blade_offset > 0) != self._blade_in(ring)
         if self.recorded is not None and self.cfg.perimeter_direction in ('auto', 'random') and kind == PERIMETER \
                 and not hole and level == 0:
             # the outermost loop the way the outline was recorded (rings come ccw)
@@ -198,6 +201,9 @@ class Loops:
         self.origins[name] = {'parent': parent or f'level-{level}', 'kind': 'obstacle' if hole else 'outline',
                               'level': level}
         poses, lead = lead_in(self, poses, -1.0 if flip else 1.0)
+        if lead is None:
+            self.warnings.append(f'no way onto the first loop fits at ({poses[0].x:.2f}, {poses[0].y:.2f}): the body '
+                                 f'may swing out over its edge as the mower starts it')
         self.go_to((poses[0].x, poses[0].y), poses[0].yaw)
         self.add(kind, lead or [], maneuver='lead')  # (the plan's first loop's way onto it, see lead.py)
         self.add(kind, poses, maneuver=maneuver)
@@ -448,10 +454,11 @@ class Loops:
             # from the innermost out, each loop into the closest loop further out (of those about as close the one
             # furthest in: not across the loops between), not into the outermost ones: going in and out there
             # would be at the very edge
-            items = [[depth, hole, list(ring), line] for depth, hole, ring, line in loops]
+            # (not the loops driven with the blade on their inner side: they go the other way round, see _flip)
+            items = [[depth, hole, ring, line] for depth, hole, ring, line in loops]
             for item in sorted(items, key=lambda it: -it[0]):
-                outer = [o for o in items if 0 < o[0] < item[0] and o[2] is not None]
-                if not outer:
+                outer = [o for o in items if 0 < o[0] < item[0] and o[2] is not None and not self._blade_in(o[2])]
+                if not outer or self._blade_in(item[2]):
                     continue
                 gaps = [o[3].distance(item[3]) for o in outer]
                 closest = min(gaps)

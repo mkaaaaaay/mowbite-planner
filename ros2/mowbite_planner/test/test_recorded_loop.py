@@ -410,3 +410,62 @@ def test_turned_as_anywhere_where_its_ways_meet_the_drives(spin_margin):
              and angle_diff(plan.poses[i - 1].yaw, plan.poses[i].yaw) > SPIN]
     assert all(fp.fits_turn(plan.poses[i].x, plan.poses[i].y, plan.poses[i - 1].yaw, plan.poses[i].yaw) for i in turns)
     assert body_out(plan.poses, plan.segments, plan.section_starts, fp, recorded_footprint(plan)) == []
+
+
+def dumbbell(neck):
+    """Two rounded 6 x 6 m lawns 4 m apart, a neck neck m wide between them."""
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+    a, b = Polygon(rounded(6.0, 6.0)), Polygon([(x + 10.0, y) for x, y in rounded(6.0, 6.0)])
+    return list(unary_union([a, b, box(5.5, 3.0 - neck / 2, 10.5, 3.0 + neck / 2)]).simplify(0.001).exterior.coords)[:-1]
+
+
+def test_narrow_parts_loops_with_one_loop():
+    """narrow_parts loops with the recorded loop the only one along the outline (perimeter_passes 1) and a neck
+    narrower than a turn: a plan (the loops' levels none, the narrow parts' loops went for the last of them)."""
+    plan = plan_coverage(dumbbell(1.2), [], CFG.with_overrides(dict(
+        recorded_loop=True, perimeter_passes=1, narrow_parts='loops', turn_radius=0.6)))
+    assert plan.recorded_loops and check_plan(plan)['body_out'] == []
+
+
+def test_narrow_parts_loops_all_driven(monkeypatch):
+    """narrow_parts loops with the recorded loop: every level of the loops is driven where it is (the level after
+    the outline's, as many as the islands', was taken for one not driven: a loop round the narrow part less)."""
+    from mowbite_planner import planner
+    got = []
+
+    def spy(*args, **kw):
+        got.append(ring_levels(*args, **kw))
+        return got[-1]
+    ring_levels = planner.ring_levels
+    monkeypatch.setattr(planner, 'ring_levels', spy)
+    plan = plan_coverage(dumbbell(1.6), [], CFG.with_overrides(dict(
+        recorded_loop=True, perimeter_passes=3, narrow_parts='loops', turn_radius=0.6)))
+    rings = got[-1]
+    assert plan.recorded_loops and check_plan(plan)['body_out'] == [] and rings.ringed
+    assert [k for k in range(len(rings.levels)) if not rings.driven(k, 'outline')] == []
+
+
+def test_lanes_in_every_part_with_overlap_passes():
+    """A wall across the area, an island in one part only (with the recorded loop: a level more there),
+    lane_overlap_passes 1: the lanes' region takes in the other part too (it had none, levels[k] held only the parts
+    with more than k levels)."""
+    from shapely.geometry import box
+    wall = [(7.5, -0.5), (8.5, -0.5), (8.5, 6.5), (7.5, 6.5)]
+    bed = [(2.5, 2.5), (3.5, 2.5), (3.5, 3.5), (2.5, 3.5)]
+    plan = plan_coverage(rounded(16.0, 6.0), [bed, wall], CFG.with_overrides(dict(
+        recorded_loop=True, perimeter_passes=3, lane_overlap_passes=1)))
+    assert plan.recorded_loops and plan.lane_region.intersection(box(8.5, 0, 16, 6)).area > 20.0
+
+
+def test_rules_keep_its_poses_off_the_obstacles():
+    """check_plan's rules: a pose of the recorded loop in an obstacle is outside the space the mower may drive in (its
+    line was the area's outline grown alone, without the obstacles; body_out found it all the same)."""
+    plan = plan_of(LAWN, [BED], recorded_loop=True)
+    mild = on_recorded(plan.segments, plan.recorded_loops, len(plan.poses))
+    i = [k for k, m in enumerate(mild) if m][sum(mild) // 2]
+    assert not [h for h in rules(plan)['hard'] if 'outside' in h]
+    bed = Polygon(BED).representative_point()
+    poses = list(plan.poses)
+    poses[i] = Pose2D(bed.x, bed.y, poses[i].yaw)
+    assert [h for h in rules(dataclasses.replace(plan, poses=poses))['hard'] if 'outside' in h]

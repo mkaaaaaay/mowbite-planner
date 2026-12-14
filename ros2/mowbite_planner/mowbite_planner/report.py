@@ -179,9 +179,14 @@ def rules(plan: CoveragePlan) -> Dict[str, Any]:
         if plan.transit_space is not None else inside
     jumps = {s - 1 for s in plan.section_starts[1:]}
     outside = 0
-    # (the recorded loop's, recorded_loop: on the outline, RECORDED_OFF past it)
+    # (the recorded loop's, recorded_loop: on the outline, RECORDED_OFF past it, where its body may be)
     mild = on_recorded(plan.segments, plan.recorded_loops, len(poses))
-    line = prep(plan.area.buffer(RECORDED_OFF + TOLERANCE)) if any(mild) and plan.area is not None else None
+    line = None
+    if any(mild) and plan.area is not None:
+        line = plan.area.buffer(RECORDED_OFF + TOLERANCE)
+        if plan.recorded_space is not None:
+            line = line.intersection(plan.recorded_space.buffer(TOLERANCE))
+        line = prep(line)
     for seg in plan.segments:
         where = drivable if seg.kind == TRANSIT else inside
         if where is None:

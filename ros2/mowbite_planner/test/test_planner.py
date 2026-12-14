@@ -1786,6 +1786,25 @@ def test_body_fit_starts_later(monkeypatch):
     assert any('places left out' in w for w in plan.warnings)
 
 
+def test_body_fit_drives_on_within_its_tries(monkeypatch):
+    """With the ways tried for a place spent (FIT_TRIES 0) the safety net works out no drives on to the poses after a
+    place (drive_on): they'd be turned down anyway (a wide body by sharp edges: 4482 for nothing, half the time)."""
+    from mowbite_planner import route as route_module
+    asked = []
+    drive_to = route_module.Route.drive_to
+
+    def counted(self, *args, **kw):
+        asked.append(sys._getframe(1).f_code.co_name)
+        return drive_to(self, *args, **kw)
+    monkeypatch.setattr(route_module.Route, 'drive_to', counted)
+    monkeypatch.setattr(bodyfit, 'FIT_TRIES', 0)
+    monkeypatch.setattr(bodyfit, 'FIT_TRIES_M', 0.0)
+    config._FITTED.clear()
+    cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.0))
+    plan = plan_coverage(GARDEN, [TREE, BED], cfg, start=(0.95, 1, 0.0), end=(1, 1))
+    assert plan.stats['body_fit']['left'] > 0 and 'drive_on' not in asked
+
+
 def test_body_fit_jump_ways_through_turn_room(monkeypatch):
     """Review 19: where the path jumps within a section (nothing tried for a place here, FIT_TRIES 0), mower_logic turns
     on the spot where the section before ends and where the next one starts unchecked: a way from there to where the
@@ -1921,6 +1940,11 @@ def test_lead_onto_the_first_loop(monkeypatch):
     plain = plan_coverage(rect(0, 0, 10, 6), [], cfg, start=(5, 1, 0.0), end=(5, 1))
     assert plain.segments[0].maneuver != 'lead'
     assert check_plan(plan)['left_m2'] <= check_plan(plain)['left_m2'] + 0.01
+    assert not [w for w in plan.warnings + plain.warnings if 'way onto' in w]
+    # (where none fits, from no pose of the loop: the plan says so, the start may swing the body out)
+    monkeypatch.setattr(leadin, 'way_onto', lambda route, poses, side: None)
+    none = plan_coverage(rect(0, 0, 10, 6), [], cfg, start=(5, 1, 0.0), end=(5, 1))
+    assert none.segments[0].maneuver != 'lead' and [w for w in none.warnings if 'way onto' in w]
 
 
 def test_path_cuts_where_openmower_gets_on_well(monkeypatch):
@@ -3482,13 +3506,14 @@ def test_body_fit_kept_drive_on(monkeypatch):
     tries there again."""
     monkeypatch.setattr(bodyfit, 'FIT_KEEP', 50)
     monkeypatch.setattr(bodyfit, 'FIT_PLACE', (0, 0))  # (no other way tried, driving on finds none)
-    monkeypatch.setattr(bodyfit, 'FIT_ROUND', 0)
+    monkeypatch.setattr(bodyfit, 'FIT_ROUND', 1)  # (a try left for driving on: none with none left)
     tried: List[List[tuple]] = []
     drive_to = _Route.drive_to
 
     def spy(self, target, heading, head=None, space=None, start=None):
         if start is not None and space is self.transit:  # (driving on)
             tried[-1].append(start[0])
+            return None
         return drive_to(self, target, heading, head, space, start)
 
     monkeypatch.setattr(_Route, 'drive_to', spy)
@@ -4536,3 +4561,24 @@ def test_obstacles_without_an_area_told(body):
         '3 obstacles left out, no area (fewer than 3 points, or all on one line), the first at (1.00, 1.00)']
     assert len(got.warnings) == len(plain.warnings) + 1
     assert plan_coverage(lawn, [[(10, 10), (11, 11)]], cfg).warnings == plain.warnings  # (none in the area)
+
+
+def test_blade_inside_loops_kept_spliced(monkeypatch):
+    """concentric with blade_offset: the loops driven with the blade on their inner side (Loops.blade_in) are so
+    with narrow_parts loops too, where the loops further in are spliced into the ones further out (each a copy, the
+    mark by its id was lost: driven the wrong way round, the blade 2 offsets off its strip)."""
+    from mowbite_planner import rings as rings_module
+    area = list(unary_union([Polygon(rect(0, 0, 5, 4)), Polygon(rect(5, 1.6, 8, 2.4))]).exterior.coords)[:-1]
+    flip = rings_module.Loops._flip
+
+    def counted(self, ring, *args):
+        marked.append(self.blade_in.get(id(ring)) is ring)
+        return flip(self, ring, *args)
+    monkeypatch.setattr(rings_module.Loops, '_flip', counted)
+    got = {}
+    for narrow in ('lanes', 'loops'):
+        marked = []
+        plan_coverage(area, [], PlannerConfig(mower_width=0.18, fill_pattern='concentric', narrow_parts=narrow,
+                                              blade_offset=0.2))
+        got[narrow] = sum(marked)
+    assert got['lanes'] > 0 and got['loops'] == got['lanes']

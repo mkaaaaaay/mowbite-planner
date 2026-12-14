@@ -77,12 +77,12 @@ def way_onto(route, poses: List[Pose2D], side: float) -> Optional[List[Pose2D]]:
 
 
 def lead_in(route, poses: List[Pose2D], side: float) -> Tuple[List[Pose2D], Optional[List[Pose2D]]]:
-    """(the first loop's poses, the way onto it or None): where none fits onto the loop where it starts (way_onto), the
-    loop starting at one of its poses LEAD_SPREAD apart instead, the closest to where it would first (LEAD_TRIES). Only
-    for the plan's first loop, closed (the way runs along its end)."""
+    """(the first loop's poses, the way onto it: [] where it needs none, None where none fits): where none fits onto
+    the loop where it starts (way_onto), the loop starting at one of its poses LEAD_SPREAD apart instead, the closest to
+    where it would first (LEAD_TRIES). Only for the plan's first loop, closed (the way runs along its end)."""
     if route.started or route.segments or route.footprint is None or len(poses) <= 3 or \
             math.hypot(poses[0].x - poses[-1].x, poses[0].y - poses[-1].y) >= 1e-6:
-        return poses, None
+        return poses, []
     lead = way_onto(route, poses, side)
     if lead is None:
         picks, at, last = [], 0.0, -math.inf
@@ -97,4 +97,4 @@ def lead_in(route, poses: List[Pose2D], side: float) -> Tuple[List[Pose2D], Opti
             lead = way_onto(route, turned, side)
             if lead is not None:
                 return turned, lead
-    return poses, lead or None
+    return poses, lead

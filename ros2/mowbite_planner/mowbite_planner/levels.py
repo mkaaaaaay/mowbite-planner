@@ -93,7 +93,8 @@ class Rings:
 
     @property
     def most(self) -> int:
-        return max([self.count, self.islands] + [o.lag + o.own for o in self.owners or ()]) if self.owners is not None \
+        # (body_levels: the islands' loops are the owners')
+        return max([self.count] + [o.lag + o.own for o in self.owners]) if self.owners is not None \
             else max(self.count, self.islands)
 
     def driven(self, k: int, kind: str, ring: Optional[List[XY]] = None) -> bool:
@@ -246,8 +247,8 @@ def _gap_room(body_space, hole, side: float, shut: bool = False):
 
 def body_levels(space, cfg: PlannerConfig, footprint=None, count: Optional[int] = None,
                 plain: bool = False) -> Tuple[list, Any, List[Owner], list]:
-    """With the body checked, the loops' levels from where it fits (levels 0 .. most - 1, the lanes' region after them,
-    the islands' loops, (level, ring) of an island's first loop on its own where the edge's goes round it, see
+    """With the body checked, the loops' levels from where it fits (levels 0 .. most - 1, the lanes' region from each
+    level on: 0 .. most, a part with fewer levels its own from its last on, the islands' loops, (level, ring) of an island's first loop on its own where the edge's goes round it, see
     RING_SHUT): the centre RING_EPS further in than where the body sticks out across (fits); the edge's first
     level first in from the edge where that fits (RING_NOISE opened); the islands (a group of them where the body
     doesn't get between) first out from them, as far out as the body needs; level k the edge's first one k lane
@@ -295,7 +296,8 @@ def body_levels(space, cfg: PlannerConfig, footprint=None, count: Optional[int] 
         by_part.append(_part_levels(edge, grown, lag, own, count, step, space))
     most = max((len(levels) for levels in by_part), default=1) - 1
     levels = [polygonal(union(lv[k] for lv in by_part if k < len(lv) - 1)) for k in range(most)]
-    return levels, polygonal(union(lv[-1] for lv in by_part)), owners, own_rings
+    lanes = [polygonal(union(lv[min(k, len(lv) - 1)] for lv in by_part)) for k in range(most + 1)]
+    return levels, lanes, owners, own_rings
 
 
 def _past_islands(edge, rim, grown: list, lag: List[int], whole, space, side: float, footprint,
@@ -465,7 +467,7 @@ def ring_levels(space, cfg: PlannerConfig, took: Optional[Callable[[str], None]]
         # (body_levels' level k has the edge's min(k, count) loops and each island's own at once: the side with the
         # most loops reaches lane_overlap_passes out, the other no further than its own)
         lane_passes = max(0, most - int(cfg.lane_overlap_passes))
-        lane_region = lanes if lane_passes >= most else levels[lane_passes]
+        lane_region = lanes[min(lane_passes, most)]
     # where the area is too narrow for lanes but wider than the loops reach (a strip of 0.8 to 1 m with the
     # defaults, or narrower ones where the loops stop earlier), what the loops leave in the middle gets a
     # loop of its own, halfway between the last loop there and the next one in (or where the lanes would be)
@@ -477,7 +479,7 @@ def ring_levels(space, cfg: PlannerConfig, took: Optional[Callable[[str], None]]
     # loops are driven part by part like concentric's
     ringed = concentric
     if cfg.narrow_parts == 'loops' and not concentric and not cfg.skip_lanes and cfg.turn_radius > 0 and \
-            len(levels) == most and not lane_region.is_empty:
+            levels and len(levels) == most and not lane_region.is_empty:
         got = _narrow_loops(levels, shrink, lane_region, lane_passes, cfg, spacing, half, by_body)
         if got is not None:
             middles, lane_region = got

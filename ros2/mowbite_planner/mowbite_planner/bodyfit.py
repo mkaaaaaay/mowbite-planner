@@ -420,6 +420,8 @@ def _fit_body(route: BodyRoute, poses: List[Pose2D],
             for k in backs:
                 key = (poses[j], out[k])
                 if key not in drives:
+                    if spent():  # (checked() would turn it down)
+                        return None
                     drives[key] = route.drive_to((poses[j].x, poses[j].y), poses[j].yaw, None, route.transit,
                                                  ((out[k].x, out[k].y), out[k].yaw))
                 way = drives[key]
