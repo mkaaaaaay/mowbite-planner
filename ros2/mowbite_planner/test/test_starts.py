@@ -488,3 +488,16 @@ def test_asks_run_out_in_a_dead_end():
     with pytest.raises(PlanningError, match='^no way gets to any section .* and away from it again .*ran out') as e:
         reached_starts(one, arrives)
     assert e.value.word == ''
+
+
+def test_backing_up_checks_the_blade_on_the_recorded_loop(monkeypatch):
+    """Backing up out of a dead end checks the blade on the recorded loop's poses too (in its own space), as it does
+    elsewhere: kept off the areas not to mow (Vollanalyse 2, planer01-geometrie-c F2)."""
+    from mowbite_planner import starts
+    from mowbite_planner.sweep import plan_footprint
+    p = dataclasses.replace(corridor(back_out=True), recorded_loops=('outline',), unmowed=box(5.0, 2.4, 6.0, 3.0))
+    p = dataclasses.replace(p, recorded_space=p.body_space)
+    seen = []
+    monkeypatch.setattr(starts, 'body_out', lambda *a, **k: seen.append(a[4]) or [])
+    assert starts._fits_back(p, plan_footprint(p), len(p.poses) - 30, len(p.poses) - 1)
+    assert seen and seen[0] is not None and seen[0][0].blade is not None

@@ -112,13 +112,14 @@ def on_recorded(segments: Sequence, names, n: int) -> List[bool]:
     return out
 
 
-def recorded_footprint(plan: CoveragePlan) -> Optional[Tuple[Footprint, Tuple[str, ...]]]:
+def recorded_footprint(plan: CoveragePlan, blade: bool = False) -> Optional[Tuple[Footprint, Tuple[str, ...]]]:
     """(the body's check on the recorded loop, its pieces by name) as body_out takes it, None where the plan has
-    none."""
+    none. blade: with the blade kept off the areas not to mow (as plan_footprint's)."""
     cfg = plan.config
     if cfg is None or not cfg.body or plan.recorded_space is None or not plan.recorded_loops:
         return None
-    return loop_footprint(plan.recorded_space, cfg), tuple(plan.recorded_loops)
+    return loop_footprint(plan.recorded_space, cfg, Blade.of(plan.unmowed, cfg) if blade else None), \
+        tuple(plan.recorded_loops)
 
 
 def body_out(poses: List[Pose2D], segments: List[SegmentInfo], section_starts: List[int],

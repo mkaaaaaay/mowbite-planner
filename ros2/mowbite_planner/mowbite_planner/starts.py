@@ -480,9 +480,9 @@ def _back(plan: CoveragePlan, to: int, e: int) -> Optional[Tuple[List[Pose2D], L
 
 def _fits_back(plan: CoveragePlan, fp, to: int, e: int) -> bool:
     """Whether the body fits all along backing up from pose e to pose to (where it was going forwards, the corners
-    turned), checked as body_out checks a plan."""
+    turned), checked as body_out checks a plan (the blade on the recorded loop too where fp has it)."""
     got = _back(plan, to, e) if fp is not None else None
-    return got is not None and not body_out(got[0], got[1], [0], fp, recorded_footprint(plan))
+    return got is not None and not body_out(got[0], got[1], [0], fp, recorded_footprint(plan, fp.blade is not None))
 
 
 def _shared(segments: List[SegmentInfo], k: int, i: int) -> bool:
