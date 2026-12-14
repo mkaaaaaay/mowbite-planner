@@ -1825,6 +1825,20 @@ def test_body_fit_place_where_it_sticks_out_most():
     assert fit['poses'][0] == [6.0, 9.85, round(corner.yaw, 3), d, 1] and d == round(math.hypot(0.14, 0.2) - 0.15, 3)
 
 
+def test_body_fit_path_ending_where_the_body_doesnt_fit():
+    """The path's last poses running into the edge, none fitting after them: it ends before, a way from there to where
+    the body turns whatever way it faces (else the end said unchecked), as where something fitting comes after them
+    (Vollanalyse 2, planer01-geometrie-a F1)."""
+    room = Polygon(rect(0, 0, 10, 10))
+    transit, fp = TransitPlanner(room, 0.05), Footprint(room, BODY)
+    route = _Route(PlannerConfig(**dict(MOWER, **NX60I)), transit, transit, None, None, None, fp)
+    poses, infos = bodyfit._assemble([PathSegment(PERIMETER, straight(0.5, 5, 9.95, 5))])
+    out, segments, fit = bodyfit._fit_body(route, poses, infos)
+    assert fp.bad_poses(out) == []
+    last = out[-1]
+    assert fit['unchecked'] or fp.fits_turn(last.x, last.y, last.yaw, last.yaw + math.pi)
+
+
 def test_body_ends_by_an_edge_all_along():
     """A lane along an edge, the turn at its end towards it: its arc doesn't fit anywhere along the lane, pulling the
     lane back makes no room for it. A long lane keeps its length (before: pulled back to its middle, 4 m of 8 unmowed),
