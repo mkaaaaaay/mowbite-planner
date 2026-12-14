@@ -20,6 +20,7 @@ from .transit import TransitPlanner
 GRID = 0.02
 MAX_POINTS = 150000
 CHUNK = 1000000  # lines x points worked out at a time at most (memory)
+GRID_BAND = 200000  # grid points looked at a time at most (a thin piece round a large area: its bounds' grid in bands)
 # a piece's moves: poses facing HEADINGS ways round TARGETS of its points (and along it), the blade's middle on a point
 # or ACROSS of half its width beside it, where the body fits; the SEEDS mowing the most on SEED_LEN m run on as far as
 # the body fits (REACH m at most), the CHECKS of those mowing the most built first; ROUNDS moves a piece at most
@@ -171,11 +172,14 @@ class Rest:
         pts, owner = [numpy.zeros((0, 2))], [numpy.zeros(0, int)]
         for k, poly in enumerate(pieces):
             x0, y0, x1, y1 = poly.bounds
-            gx, gy = (a.ravel() for a in numpy.meshgrid(numpy.arange(math.floor(x0 / g) * g + 0.5 * g, x1, g),
-                                                        numpy.arange(math.floor(y0 / g) * g + 0.5 * g, y1, g)))
-            inside = shapely.contains_xy(poly, gx, gy)
-            pts.append(numpy.stack([gx[inside], gy[inside]], 1))
-            owner.append(numpy.full(int(inside.sum()), k))
+            xs = numpy.arange(math.floor(x0 / g) * g + 0.5 * g, x1, g)
+            ys = numpy.arange(math.floor(y0 / g) * g + 0.5 * g, y1, g)
+            rows = max(1, GRID_BAND // max(1, len(xs)))
+            for r in range(0, len(ys), rows):
+                gx, gy = (a.ravel() for a in numpy.meshgrid(xs, ys[r:r + rows]))
+                inside = shapely.contains_xy(poly, gx, gy)
+                pts.append(numpy.stack([gx[inside], gy[inside]], 1))
+                owner.append(numpy.full(int(inside.sum()), k))
         return cls(pieces, numpy.concatenate(pts), numpy.concatenate(owner), g * g, half)
 
     def area(self, k: Optional[int] = None) -> float:

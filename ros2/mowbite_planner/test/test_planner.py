@@ -4582,3 +4582,29 @@ def test_blade_inside_loops_kept_spliced(monkeypatch):
                                               blade_offset=0.2))
         got[narrow] = sum(marked)
     assert got['lanes'] > 0 and got['loops'] == got['lanes']
+
+
+def test_rest_grid_in_bands(monkeypatch):
+    """strokes.Rest.of: the points of a thin piece round a large area come in bands of rows, the same points in the
+    same order as one grid over its bounds (that took 197 MB for an 80 x 60 m edge)."""
+    import numpy
+    import shapely
+    from mowbite_planner import strokes
+    ring = Polygon(rect(0, 0, 80, 60)).difference(Polygon(rect(0.1, 0.1, 79.9, 59.9)))
+    sizes = []
+    meshgrid = strokes.numpy.meshgrid
+
+    def counted(*args, **kw):
+        got = meshgrid(*args, **kw)
+        sizes.append(got[0].size)
+        return got
+    monkeypatch.setattr(strokes.numpy, 'meshgrid', counted)
+    rest = strokes.Rest.of(ring, 0.0, 0.09)
+    monkeypatch.setattr(strokes.numpy, 'meshgrid', meshgrid)
+    g = math.sqrt(rest.cell)
+    x0, y0, x1, y1 = ring.bounds
+    gx, gy = (a.ravel() for a in meshgrid(numpy.arange(math.floor(x0 / g) * g + 0.5 * g, x1, g),
+                                          numpy.arange(math.floor(y0 / g) * g + 0.5 * g, y1, g)))
+    inside = shapely.contains_xy(ring, gx, gy)
+    assert numpy.array_equal(rest.pts, numpy.stack([gx[inside], gy[inside]], 1))
+    assert max(sizes) <= strokes.GRID_BAND
