@@ -745,6 +745,19 @@ class Calibration:
             rospy.logwarn('MowBite Planner: calibration progress not published: %s', e)
 
 
+def paho():
+    """(paho.mqtt.client, '') from version 2 on (the image's, see the Dockerfile), else (None, why): an older one
+    (Ubuntu 20.04's python3-paho-mqtt) has no CallbackAPIVersion."""
+    try:
+        import paho
+        import paho.mqtt.client as mqtt
+    except ImportError:
+        return None, 'no paho-mqtt'
+    if not hasattr(mqtt, 'CallbackAPIVersion'):
+        return None, 'paho-mqtt older than 2 (%s)' % getattr(paho, '__version__', '?')
+    return mqtt, ''
+
+
 class HoldReader:
     """The MowBite Updater's hold of the starts (HOLD_TOPIC, retained, {"until": unix s}, none or empty: no hold) while
     it restarts OpenMower or the planner. held() says why the mower may not be sent out: a hold whose end is still to
@@ -757,11 +770,9 @@ class HoldReader:
         self.subscribed = 0.0  # when the broker took the subscription
         self.payload = None  # of the last message since, None: none
         if client is None:
-            try:
-                import paho.mqtt.client as mqtt
-            except ImportError:
-                self.why = 'no paho-mqtt'
-                rospy.logerr('MowBite Planner: no paho-mqtt, leftovers_auto never sends the mower out')
+            mqtt, self.why = paho()
+            if mqtt is None:
+                rospy.logerr('MowBite Planner: %s, leftovers_auto never sends the mower out', self.why)
                 return
             client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         self.client = client
@@ -838,10 +849,9 @@ class RemotePlanning:
         self.started, self.connected = time.monotonic(), 0.0
         self.client = None
         if client is None:
-            try:
-                import paho.mqtt.client as mqtt
-            except ImportError:
-                self.why = 'no paho-mqtt'
+            mqtt, self.why = paho()
+            if mqtt is None:
+                rospy.logwarn('MowBite Planner: %s, no house computer', self.why)
                 return
             client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         self.client = client
@@ -1169,8 +1179,15 @@ class MowbitePlannerRos1(PlannerCore):
         return self.state_name not in NO_JOB
 
     def on_publish(self, msg):
-        """mower_logic's events (xbot_mqtt.publishEvent)."""
+        """mower_logic's events (xbot_mqtt.publishEvent); its STATE the state at once (STATE_TOPIC comes once a
+        second: started off the dock it asks for the plan before that says so)."""
         if msg.topic == EVENTS_TOPIC:
+            try:
+                event = json.loads(msg.payload)
+            except ValueError:
+                event = None
+            if isinstance(event, dict) and event.get('type') == 'STATE' and isinstance(event.get('state'), str):
+                self.state_name = event['state']
             self.on_event(msg.payload)
 
     def ask(self, method, params, wait):

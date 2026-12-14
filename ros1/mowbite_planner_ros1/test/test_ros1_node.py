@@ -2485,6 +2485,15 @@ def test_hold_without_paho(monkeypatch):
     rospy.log.clear()
     assert node_module.HoldReader().held() == 'no paho-mqtt'
     assert any(level == 'error' and 'paho-mqtt' in line for level, line in rospy.log)
+    # (an older one, Ubuntu 20.04's: held saying so, the node goes on, no house computer either)
+    old = types.ModuleType('paho')
+    old.__version__, old.mqtt = '1.5.0', types.ModuleType('paho.mqtt')
+    old.mqtt.client = types.ModuleType('paho.mqtt.client')
+    old.mqtt.client.Client = lambda *args: None
+    for name, module in (('paho', old), ('paho.mqtt', old.mqtt), ('paho.mqtt.client', old.mqtt.client)):
+        monkeypatch.setitem(sys.modules, name, module)
+    assert node_module.HoldReader().held() == 'paho-mqtt older than 2 (1.5.0)'
+    assert node_module.RemotePlanning('c').why == 'paho-mqtt older than 2 (1.5.0)'
 
 
 def test_leftovers_auto_held(planner, monkeypatch):
@@ -3083,6 +3092,15 @@ def test_previews_not_the_job(planner):
     state('MOWING')
     planner.handle(request())
     assert planner.pinned
+    # (mower_logic's STATE event comes as it changes, its state topic only once a second: started off the dock it
+    # asks for the plan before that says MOWING)
+    state('IDLE')
+    mower_event(type='STATE', state='MOWING', job_id='j2')
+    assert planner.mowing()
+    mower_event(type='STATE', state='IDLE', job_id='')
+    assert not planner.mowing()
+    mower_event(type='STATE', state=3)
+    assert not planner.mowing()
 
 
 def test_armed_leftovers_bound_to_their_job(planner):
