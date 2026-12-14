@@ -342,7 +342,7 @@ class Space:
     slots: List[Polygon]  # the slots by the edge closed (_edge_gaps)
     first: float  # m from the outline in to the blade's first loop
     off: float  # m the centre is further in (blade_offset)
-    unmowed: object = None  # the areas not to mow next to it, the blade keeps off them (None: none)
+    unmowed: object = None  # what the blade keeps off: the areas not to mow, the navigation areas outside (None: none)
     recorded: Optional[Recorded] = None  # recorded_loop: the recorded loop
     recorded_off: str = ''  # why there's none though recorded_loop is set ('' for a drawn area too)
 
@@ -376,7 +376,8 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
     """The spaces, and the body's Footprint in body_space (None without the body checked). edge_slots: the slots by the
     edge too narrow for the body closed (see _edge_gaps). unmowed (of reach_over): the blade keeps off them (the first
     loop half the mower width off their lines, the Footprint checks it with the body: footprint.Blade), nothing goes
-    over them on the way. bodies: see _body_space."""
+    over them on the way; off the rest of reach_over outside the area too (navigation areas, mkay 14.12.: the body may
+    reach over them, the blade not). bodies: see _body_space."""
     half = 0.5 * cfg.mower_width
     # the blade's first loop, the mower's centre is `off` further in (blade_offset, the loops go round with the
     # blade on their outer side)
@@ -413,17 +414,19 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
     # the loops go round an area to keep out of like round an obstacle (with the body checked: see edges)
     if keep_out:
         free = polygonal(free.difference(union(grown[len(obstacles):])))
-    # the blade off the areas not to mow next to this one: the first loop half the mower width off their lines
+    # the blade off the areas not to mow next to this one and the navigation areas outside it: the first loop half the
+    # mower width off their lines
     unmowed_space = union(clean_polygon(u) for u in unmowed)
-    if not unmowed_space.is_empty:
-        free = polygonal(free.difference(unmowed_space.buffer(max(0.0, half - first), QUAD_SEGS)))
+    blade_off = union([unmowed_space] + [clean_polygon(r).difference(area) for r in reach_over])
+    if not blade_off.is_empty:
+        free = polygonal(free.difference(blade_off.buffer(max(0.0, half - first), QUAD_SEGS)))
     # slivers smaller than the blade (where a noisy outline crosses itself) aren't parts of their own
     free = polygonal(union(p for p in polygons(free) if p.area >= half * half))
     if free.is_empty:
         raise PlanningError('the areas to keep out of cover the whole area')
     edged, kept_off, held = _turned_round([boundary] + list(drivable) + list(reach_over),
                                           list(obstacles) + list(keep_out), bodies, cfg)
-    body_space, footprint = _body_space(edged, kept_off, margin_of, cfg, Blade.of(unmowed_space, cfg), held) \
+    body_space, footprint = _body_space(edged, kept_off, margin_of, cfg, Blade.of(blade_off, cfg), held) \
         if cfg.body else (None, None)
     robot_space = inset(free, centre)
     if robot_space.is_empty:
@@ -436,8 +439,8 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
     drive_space = robot_space
     if cfg.body and cfg.body_tolerance > 0:
         drive_space = polygonal(robot_space.buffer(cfg.body_tolerance, QUAD_SEGS))
-        if not unmowed_space.is_empty:  # (but no closer to an area not to mow than the first loop)
-            drive_space = polygonal(drive_space.difference(unmowed_space.buffer(half, QUAD_SEGS)))
+        if not blade_off.is_empty:  # (but no closer to an area the blade keeps off than the first loop)
+            drive_space = polygonal(drive_space.difference(blade_off.buffer(half, QUAD_SEGS)))
 
     transit_space = robot_space if cfg.body else drive_space
     extra_space = joined([clean_polygon(d) for d in drivable])
@@ -456,11 +459,11 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
         elif recorded_larger(boundary, cfg, bodies):
             why = 'the mower is larger than the one the area was recorded with'
         else:
-            away = union(grown + gaps + slots + [unmowed_space.buffer(max(0.0, half - first), QUAD_SEGS)])
+            away = union(grown + gaps + slots + [blade_off.buffer(max(0.0, half - first), QUAD_SEGS)])
             recorded = _recorded_loop(area, away, centre, cfg, recorded_space(
                 [boundary] + list(drivable) + list(reach_over), list(obstacles) + list(keep_out), margin_of, cfg,
                 bodies))
             if not recorded.rings:
                 recorded, why = None, 'the area is too small for it'
     return Space(area, free, robot_space, blade_space, drive_space, transit_space, body_space, slots, first,
-                 off, None if unmowed_space.is_empty else unmowed_space, recorded, why), footprint
+                 off, None if blade_off.is_empty else blade_off, recorded, why), footprint

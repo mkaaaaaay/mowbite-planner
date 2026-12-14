@@ -795,7 +795,7 @@ class CoveragePlan:
     narrow: object = None
     cells: List[Tuple[float, List[List['Lane']]]] = dataclasses.field(default_factory=list)
     origins: Dict[str, Dict[str, Any]] = dataclasses.field(default_factory=dict)
-    # the areas not to mow next to it (plan_coverage's unmowed), the blade kept off them (None: none)
+    # what the blade keeps off (plan_coverage's unmowed, its reach_over outside the area: Space.unmowed; None: none)
     unmowed: object = None
     # recorded_loop: where the body may be on the recorded loop (space.recorded_space) and that loop's pieces by name
     # ('loop-<i>'): their PERIMETER segments are checked in that space (sweep.body_out)

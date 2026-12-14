@@ -58,7 +58,7 @@ def plan_footprint(plan: CoveragePlan, blade: bool = True) -> Optional[Footprint
 
 
 def blade_over(plan: CoveragePlan) -> List[Dict[str, Any]]:
-    """The poses where the blade reaches over an area not to mow (plan.unmowed) further than BLADE_SLACK: [{x, y, yaw,
+    """The poses where the blade reaches over what it keeps off (plan.unmowed) further than BLADE_SLACK: [{x, y, yaw,
     kind, m}], kind as body_out has it, m how far its disc reaches over; turning on the spot where the heading jumps
     by more than SPIN (anywhere on the last SPIN_BACK of the way in with a spin_margin, like Footprint.fits_turn)."""
     cfg = plan.config

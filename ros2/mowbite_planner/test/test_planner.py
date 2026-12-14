@@ -1270,6 +1270,25 @@ def test_body_reaches_over_unmowed():
     assert corner.area < 0.08 and max(fp.body(p.x, p.y, p.yaw).bounds[3] for p in plan.poses) > 6.1
 
 
+@pytest.mark.parametrize('ahead, order, radius', [(0.0, 'skip', 0.4), (0.17, 'snake', 0.25), (0.17, 'skip', 0.25)])
+def test_blade_keeps_off_navigation_areas(ahead, order, radius):
+    """A navigation area next to the lawn (reach_over, a path into a notch of it): the body may reach over it, the
+    blade not, as by an area not to mow (mkay 14.12.): the turns, the ways round and mop_up neither (they went up to
+    body_tolerance further out than the first loop, the blade ahead of the centre further still)."""
+    lawn = [(0, 0), (6, 0), (6, 1.7), (1, 1.7), (1, 2.3), (6, 2.3), (6, 4), (0, 4)]
+    path = [(1, 1.7), (7, 1.7), (7, 2.3), (1, 2.3)]
+    cfg = PlannerConfig(**dict(NX60I, mower_width=0.18, lane_spacing_max=0.15, blade_ahead=ahead, angle=0.0,
+                               lane_order=order, turn_radius=radius))
+    plan = plan_coverage(lawn, [], cfg, start=(0.5, 0.5, 0.0), end=(0.5, 0.5), reach_over=[path])
+    got = check_plan(plan)
+    assert got['body_out'] == [] and got['blade_over'] == []
+    blade = footprint.Blade(Polygon(path).difference(Polygon(lawn)), 0.5 * cfg.mower_width, ahead, 0.0)
+    over = [(round(p.x, 2), round(p.y, 2)) for p in plan.poses if blade.depth(p.x, p.y, p.yaw)[0] > 0.0]
+    assert over == []
+    fp = plan_footprint(plan)
+    assert any(fp.body(p.x, p.y, p.yaw).intersection(Polygon(path)).area > 0.01 for p in plan.poses)
+
+
 def test_blade_on_drives_keep_off_unmowed():
     """A drive goes with the blade on (handover._blade_on, _ring_ways) only where the blade keeps off the areas not to
     mow: facing one by its line the blade 17 cm ahead reaches over, along it not, turning on the spot towards it."""
@@ -2064,9 +2083,9 @@ def test_body_gap_to_the_edge(bulge, nav, monkeypatch):
     edge drawn out round the bed (bulge), the slot round half of it: the body can't follow the outermost loop through it
     (a slot like that took a long mower's whole outermost loop), the loops' levels close it, the loops go round the bed
     as round one on the edge. A short slot by a straight edge: going through leaves less, the path goes between. A
-    navigation area beyond the edge there (reach_over): the body may reach over into it, the bed's first loop goes
-    round it between it and the edge (the edge's can't turn into the slot from along the edge: it goes round both, the
-    safety net left 26 m of it out there). (The slots in the plan's space stay open, see plan_coverage.)"""
+    navigation area beyond the edge there (reach_over): the body may reach over into it, the blade not (mkay 14.12.),
+    so with the first loop 5 cm off the line (perimeter_offset 0) it's closed all the same. (The slots in the plan's
+    space stay open, see plan_coverage.)"""
     cfg = PlannerConfig(**dict(MOWER, **NX60I, edge_margin=0.05, obstacle_margin=0.05))
     lawn, bed = rect(0, 0, 10, 6), circle(5.0, 0.935, 0.8, 48)
     if bulge:
@@ -2076,11 +2095,14 @@ def test_body_gap_to_the_edge(bulge, nav, monkeypatch):
                          reach_over=[rect(3.5, -1.0, 6.5, 0.05)] if nav else [])
     check_invariants(plan, cfg, [bed])
     assert plan.stats['body_fit']['jumps'] == [] and check_plan(plan)['body_out'] == []
-    closed = bulge and not nav
+    closed = bulge
     assert plan.stats['edge_slots'] == 0
     low = 0.6 - 0.8 if bulge else 0.135
     slot = LineString([(5.0, low - 0.135), (5.0, low)])
     assert LineString([(p.x, p.y) for p in plan.poses]).intersects(slot) != closed
+    if nav:
+        assert check_plan(plan)['blade_over'] == []
+        return
     # (the other way, without the navigation area: through it, or closed, what each leaves of the lawn as drawn)
     if closed:
         monkeypatch.setattr('mowbite_planner.levels._follows', lambda *args: True)
