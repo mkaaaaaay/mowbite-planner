@@ -1471,6 +1471,29 @@ def test_transit_keeps_the_strictest_of_the_areas(make):
                                                                             (0.0, 5.0)],))
     assert 'no area of the map' in res.message
 
+    # (an area's setting of the wrong type: its settings unreadable, the planner.* ones there)
+    data['areas'][-1]['properties']['planner']['spin_margin'] = 'x'
+    send_map(node, data)
+    cfg = node.transit_config(node.values(), [GARDEN, path], said)
+    assert (cfg.edge_margin, cfg.spin_margin, cfg.edges) == (0.15, 0.05, 'hard')
+
+
+def test_transit_services_answer_whatever_goes_wrong(make, monkeypatch):
+    """~/plan_transit and ~/cut_plan answer INTERNAL where something goes wrong outside their search too (the map's
+    rings, the conversions): mowbite_logic doesn't wait for nothing, the node goes on."""
+    node = make()
+
+    def broken(*args, **kw):
+        raise RuntimeError('broken')
+    monkeypatch.setattr(node, 'of_the_map', broken)
+    res = transit(node, (1.0, 1.2, 0.0), (6.5, 1.2, 0.0))
+    assert (res.success, res.code) == (False, 'INTERNAL') and 'RuntimeError: broken' in res.message
+    path = node_module.to_path_msg([Pose2D(1.0 + 0.1 * i, 1.2, 0.0) for i in range(20)], 'map',
+                                   node.get_clock().now().to_msg())
+    cut = node._on_cut_plan(CutPlan.Request(start=pose(1.0, 1.2, 0.0), path=path, section_start=[0],
+                                            drivable_areas=[polygon(GARDEN)]), CutPlan.Response())
+    assert (cut.success, cut.code) == (False, 'INTERNAL') and 'RuntimeError: broken' in cut.message
+
 
 def test_role_transit_with_the_real_ros(make):
     """role transit made and asked like on MowBite OS (with a sourced workspace: the real rclpy)."""

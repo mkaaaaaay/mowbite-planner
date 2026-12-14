@@ -601,10 +601,23 @@ class OsNode(base.MowbitePlannerNode):
         return gets_to
 
     def _on_plan_transit(self, request, response):
-        return self._transit.run(core.MOWER, self._plan_transit, request, response, time.monotonic())
+        return self._answered(lambda: self._transit.run(core.MOWER, self._plan_transit, request, response,
+                                                        time.monotonic()), response, 'planning the transit')
 
     def _on_cut_plan(self, request, response):
-        return self._transit.run(core.MOWER, self._cut_plan, request, response)
+        return self._answered(lambda: self._transit.run(core.MOWER, self._cut_plan, request, response), response,
+                              'cutting the plan')
+
+    def _answered(self, call, response, what: str):
+        """call()'s answer, INTERNAL where it raises (outside the search too: the map's rings, the conversions), so
+        mowbite_logic doesn't wait for nothing and the node goes on."""
+        try:
+            return call()
+        except Exception as e:  # noqa: BLE001 - a request must not take the node down
+            response.success, response.code = False, 'INTERNAL'
+            response.message = f'{what} failed: {type(e).__name__}: {e}'
+            self.get_logger().error(response.message)
+            return response
 
     def _cut_plan(self, request, response):
         """~/cut_plan's answer (transit_route.cut_plan): each way it checks gets transit_search_limit s."""
@@ -795,7 +808,9 @@ class OsNode(base.MowbitePlannerNode):
         cfgs = []
         for area in own:
             try:
-                cfgs.append(cfg.with_overrides(area_settings(area)))
+                own = cfg.with_overrides(area_settings(area))
+                own.validate()  # (with_overrides takes a value of the wrong type)
+                cfgs.append(own)
             except (ValueError, TypeError):  # PlanningError too
                 cfgs.append(cfg)
         said = [f'{unknown} of the drivable areas no area of the map (to 1 mm): the strictest settings of its areas '
