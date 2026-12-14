@@ -34,6 +34,10 @@ from mowbite_planner.transit import TransitPlanner
 
 # m, how far the start or the goal may lie outside of where the body fits by default
 MAX_OUTSIDE = 0.5
+# m the body may reach into a temporary obstacle at the goal and on the stretch to it outside of where it fits, that
+# max_outside lets through unchecked against the areas' edges (as MowBite OS lets a way into the ring round its
+# docking station, kStationTolerance); from the start no deeper in than there
+SEEN_GOAL = 0.03
 # temporary_obstacles (seen by the robot, kept out of for a while: hard lines, no margin of their own, the robot's
 # clearance in them): this many at most, of this many points at most, each within this many m of its centre
 TEMPORARY_MAX, TEMPORARY_POINTS, TEMPORARY_REACH = 16, 64, 3.0
@@ -259,6 +263,17 @@ def _depth(room: Any, body: Polygon) -> float:
     if out.is_empty or out.area < 1e-8:
         return 0.0
     return max(room.distance(Point(q)) for g in polygons(out) for q in g.exterior.coords)
+
+
+def _seen_depth(seen: Any, body: Polygon) -> float:
+    """m the body reaches into seen (the temporary obstacles) at most, to the mm (0: not in them)."""
+    if seen.is_empty or not body.intersects(seen):
+        return 0.0
+    lo, hi = 0.0, 0.5 * max(body.bounds[2] - body.bounds[0], body.bounds[3] - body.bounds[1])
+    while hi - lo > 1e-3:
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if body.intersects(seen.buffer(-mid, QUAD_SEGS)) else (lo, mid)
+    return lo
 
 
 def _backwards(poses: Sequence[Pose2D], last: float) -> List[Pose2D]:
@@ -808,7 +823,8 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
     centre keeps half the mower_width off the obstacles. Where the start or the goal lies outside (the centre, or the
     body sticking out), it drives straight from there to where it fits, max_outside m at most: straight ahead from the
     start (where that doesn't get there and the body fits turning at the start, towards the closest point of the
-    areas), on the goal's heading to the goal (without one, from the closest point). Where none of that fits and
+    areas), on the goal's heading to the goal (without one, from the closest point), not into a temporary obstacle
+    (SEEN_GOAL into one at most to the goal, from the start no deeper than there). Where none of that fits and
     the body is closer to an edge than its margins (the mower right by a line it recorded), the way out of there
     (leave_edge; the goal's mirrored, with a heading and no goal_straight) keeps the body where it was while the edges
     were recorded, every pose checked. The same request gives the same poses, after the same number of ways tried
@@ -844,14 +860,27 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
     def clear(p: XY, yaw: float) -> bool:
         return transit.is_free([p]) and (footprint is None or footprint.fits_pose(p[0], p[1], yaw))
 
+    seen = union(temporary_polygons(temporary)) if temporary and footprint is not None else None
+    seen_why: List[str] = []
+
     def first_clear(p: XY, yaw: float, sign: float) -> Optional[float]:
         # m from p (sign 1: ahead, -1: back) to the first place, waypoint_spacing apart, where the centre is in and the
-        # body fits facing yaw, None if there's none within max_outside
+        # body fits facing yaw, None if there's none within max_outside; nor where the body before it reaches deeper
+        # into a temporary obstacle than at p from the start, SEEN_GOAL to the goal (seen_why says so)
         ux, uy = sign * math.cos(yaw), sign * math.sin(yaw)
+        most = None
         for k in range(int(max_outside / step + 1e-9) + 1):
             check()  # (a planning stopped from outside ends here, progress.stoppable)
-            if clear((p[0] + k * step * ux, p[1] + k * step * uy), yaw):
+            q = (p[0] + k * step * ux, p[1] + k * step * uy)
+            if clear(q, yaw):
                 return k * step
+            if seen is not None:
+                deep = _seen_depth(seen, footprint.body(q[0], q[1], yaw))
+                most = (deep if sign > 0 else SEEN_GOAL) if most is None else most
+                if deep > most + 1e-3:
+                    seen_why.append(f'the body reaches {deep:.2f} m into a temporary obstacle '
+                                    f'{"there" if k == 0 else f"{k * step:.2f} m before it"}, unchecked otherwise')
+                    return None
         return None
 
     def closest(p: XY) -> Tuple[float, float]:
@@ -931,6 +960,9 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
         out_yaw = normalize_angle(yaw + math.pi)
         way_out = first_clear(g, out_yaw, -1.0)
     tail_in: List[Pose2D] = []
+    if way_out is None and seen_why:
+        raise PlanningError(f'the goal ({g[0]:.2f}, {g[1]:.2f}): {seen_why[-1]} (max_outside {max_outside} m)',
+                            word='GOAL_OUTSIDE')
     if way_out is None:
         if g_yaw is None or goal_straight > 0:
             far, _ = closest(g)

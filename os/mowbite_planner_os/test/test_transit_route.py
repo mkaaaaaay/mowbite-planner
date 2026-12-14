@@ -1235,3 +1235,38 @@ def test_no_turn_too_small_to_be_one():
         for turn in (math.pi, -math.pi, math.pi - 0.05, 0.05 - math.pi):
             assert not transit_route._sweeps(room, 0.0, 0.0, 0.0, turn)
         assert transit_route._sweeps(room, 0.0, 0.0, 0.0, -side * math.radians(120.0))
+
+
+def seen_depth(cfg, pose, ring):
+    """m the body at pose reaches into ring at most (its edge's points 5 mm apart)."""
+    poly, body = Polygon(ring), Footprint(Polygon(), cfg.body_outline).body(pose.x, pose.y, pose.yaw)
+    e = body.exterior
+    points = [e.interpolate(k * 0.005) for k in range(int(e.length / 0.005) + 1)]
+    return max([poly.exterior.distance(q) for q in points if poly.covers(q)] + [0.0])
+
+
+def test_unchecked_stretches_keep_out_of_temporary_obstacles():
+    """The stretch from a start or to a goal outside of where the body fits, unchecked against the areas' edges, not
+    into a temporary obstacle: to the goal the body SEEN_GOAL into one at most (as MowBite OS lets a way into the ring
+    round its station), from the start no deeper in than there (Vollanalyse 2, planer04-ros1-os-b F1)."""
+    cfg = PlannerConfig(**TRON)
+    seen = circle(6.0, 3.0, 0.5, 24)
+    for into in (0.1, 0.2, 0.29):
+        goal = (5.5 - 0.54 + into, 3.0, 0.0)
+        with pytest.raises(PlanningError, match='temporary obstacle') as e:
+            transit((1.0, 1.0, 0.0), goal, obstacles=[], max_outside=0.3, temporary=[seen])
+        assert e.value.word == 'GOAL_OUTSIDE'
+    goal = (5.5 - 0.54 + 0.02, 3.0, 0.0)
+    t = transit((1.0, 1.0, 0.0), goal, obstacles=[], max_outside=0.3, temporary=[seen])
+    assert max(seen_depth(cfg, p, seen) for p in t.poses) <= transit_route.SEEN_GOAL + 0.005
+    # from the start: a strip of one ahead, the nose 5 cm in it; straight on over it is no way out
+    strip = [(5.0, 2.5), (5.15, 2.5), (5.15, 3.5), (5.0, 3.5)]
+    start = (5.0 - 0.54 + 0.05, 3.0, 0.0)
+    deep = seen_depth(cfg, Pose2D(*start), strip)
+    for most in (0.3, 1.0):
+        try:
+            t = transit(start, (9.0, 1.0, 0.0), obstacles=[], max_outside=most, temporary=[strip])
+        except PlanningError as e:
+            assert e.word == 'START_OUTSIDE'
+            continue
+        assert max(seen_depth(cfg, p, strip) for p in t.poses) <= deep + 0.005
