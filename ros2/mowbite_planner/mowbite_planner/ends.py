@@ -67,8 +67,7 @@ def left_ends(plan: CoveragePlan) -> CoveragePlan:
                 begins.append((d, j))
         got = _pair(fp, poses, back, ends, begins)
         if got is None:  # (no start further on gets there either: the plan ends here, unmowed rather than a contact)
-            stuck.append(_at(b))
-            cut.append((s, n))
+            stuck, cut = [_at(b)], cut + [(s, n)]
             break
         i, j = got
         cut += [(i + 1, e + 1), (s, j)]
@@ -99,9 +98,8 @@ def left_ends(plan: CoveragePlan) -> CoveragePlan:
                             f'path, {report["unmowed_m2"]:.2f} m2 more unmowed: at ' +
                             ', '.join(f'({x:.2f}, {y:.2f})' for x, y, _ in places))
     if stuck:
-        out.warnings.append(f'{len(stuck)} places where mower_logic would turn between sections with no room for the '
-                            'body and leaving out more doesn\'t help: the rest of the plan left out from ' +
-                            ', '.join(f'({x:.2f}, {y:.2f})' for x, y in stuck))
+        out.warnings.append('a place where mower_logic would turn between sections with no room for the body, leaving '
+                            'out more doesn\'t help: the rest of the plan left out from (%.2f, %.2f)' % tuple(stuck[0]))
     return out
 
 
