@@ -3164,6 +3164,50 @@ def test_leftovers_auto_not_after_a_skip(planner, monkeypatch):
     assert after == ['j2', 'j4']
 
 
+def test_leftovers_auto_sent_out_keeps_them(planner, monkeypatch):
+    """leftovers_auto: the mower sent out for the leftovers in their last seconds armed keeps them for that job
+    (LEFTOVERS_ARMED from the start again, LEFTOVERS_JOB once it runs). Where they're gone meanwhile (the settings or
+    the map changed) that job gets nothing, never the whole areas; settings set to the same keep them."""
+    monkeypatch.setattr(core, 'READY_POLL', 0.01)
+    rospy.messages[node_module.STATE_TOPIC] = node_module.HighLevelStatus(state_name='IDLE', is_charging=True)
+    send_map(the_map())
+    job = lambda area_id: types.SimpleNamespace(area_id=area_id)  # noqa: E731
+    left = types.SimpleNamespace(stats={'leftovers': {'area': 1.0, 'passes': 1}})
+
+    def sent(seconds):
+        def arm(params):
+            planner.keep_armed(planner.lasting({'plans': {'a': left}, 'served': False, 'job': None,
+                                                'key': planner.armed_key(planner.map)}, seconds))
+        monkeypatch.setattr(planner, 'rpc_leftovers', arm)
+        rospy.published.clear()
+        planner.leftovers_after('j0')
+        assert [m.data for topic, m in rospy.published if topic == '/xbot/action'] == ['mower_logic:idle/start_mowing']
+
+    sent(0.2)
+    time.sleep(0.3)  # (undocking)
+    assert planner.armed_plan(job('a'), mowing=False) == (True, left)
+    assert planner.armed_left(planner.armed) > core.LEFTOVERS_ARMED - 10.0
+    rpc('planner.settings.set', {})
+    assert planner.armed_plan(job('a'), mowing=False) == (True, left)
+    mower_event(type='STATE', job_id='j1')
+    assert planner.armed['job'] == 'j1' and planner.armed_left(planner.armed) > core.LEFTOVERS_ARMED
+    # the settings changed after the start: that job mows nothing
+    sent(0.2)
+    rpc('planner.settings.set', {'edges': 'recorded'})
+    assert planner.armed_plan(job('a'), mowing=False) == (True, None)
+    state('MOWING')
+    assert poses(planner.handle(request())) == []
+    # the map changed after the start: the same
+    state('IDLE')
+    sent(0.2)
+    send_map(the_map(outline_count=1))
+    assert planner.armed_plan(job('a'), mowing=False) == (True, None)
+    # (another job's start ends them as ever)
+    mower_event(type='STATE', job_id='j2')
+    mower_event(type='STATE', job_id='j3')
+    assert planner.armed is None
+
+
 def test_armed_leftovers_on_a_steady_clock(planner, monkeypatch):
     """Armed leftovers last LEFTOVERS_ARMED by the steady clock, the wall clock going back makes them last no longer;
     served, LEFTOVERS_JOB at most though bound to their job. After a restart by the wall clock, no longer than they'd
