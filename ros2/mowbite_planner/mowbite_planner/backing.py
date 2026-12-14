@@ -1,9 +1,9 @@
 """drive slope and reverse (PlannerConfig.drive): plans the mower drives partly or all backwards, for OpenMower's FTC
-with back_up_with_plan. slope: lanes only, up a lane forwards, an S of one lane spacing backing down to the next
-one, down it backwards, an S forwards to the next one, up it (no turning on the slope). reverse: the planner's
-whole plan (loops too) for the body turned round, every pose turned round after: the body where the plan for the
-turned one has it. Both with the body checked (body_fit, spin_margin at least DRIVE_SPIN_MARGIN) whatever the
-settings say: backing up the mower feels nothing behind it, no bumper there."""
+with back_up_with_plan. slope: lanes only, up a lane forwards (angle the way up, any way round), an S of one lane
+spacing backing down to the next one, down it backwards, an S forwards to the next one, up it (no turning on the
+slope). reverse: the planner's whole plan (loops too) for the body turned round, every pose turned round after: the
+body where the plan for the turned one has it. Both with the body checked (body_fit, spin_margin at least
+DRIVE_SPIN_MARGIN) whatever the settings say: backing up the mower feels nothing behind it, no bumper there."""
 
 import dataclasses
 import math
@@ -89,6 +89,9 @@ def planned(plan: Callable[[PlannerConfig], CoveragePlan], cfg: PlannerConfig, m
     with drive forward. Its config: cfg with the body check turned on; its warnings say where that was."""
     if cfg.drive == 'slope' and mowed is not None:
         raise PlanningError('drive slope: no leftovers planned (the lanes go up and down only, no turns there)')
+    if cfg.drive == 'slope' and (cfg.angle is None or cfg.angle_increment != 0.0):
+        raise PlanningError('drive slope: angle not set (the way up the slope, plus angle_offset) or the lanes turning '
+                            'from mow to mow (angle_increment)')
     used, own = configs(cfg)
     base = plan(used)
     out = updown(base) if cfg.drive == 'slope' else reverse(base)

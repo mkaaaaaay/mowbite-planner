@@ -248,9 +248,10 @@ def _gap_room(body_space, hole, side: float, shut: bool = False):
 def body_levels(space, cfg: PlannerConfig, footprint=None, count: Optional[int] = None,
                 plain: bool = False) -> Tuple[list, Any, List[Owner], list]:
     """With the body checked, the loops' levels from where it fits (levels 0 .. most - 1, the lanes' region from each
-    level on: 0 .. most, a part with fewer levels its own from its last on, the islands' loops, (level, ring) of an island's first loop on its own where the edge's goes round it, see
-    RING_SHUT): the centre RING_EPS further in than where the body sticks out across (fits); the edge's first
-    level first in from the edge where that fits (RING_NOISE opened); the islands (a group of them where the body
+    level on: 0 .. most, a part with fewer levels its own from its last on, the islands' loops, (level, ring) of an
+    island's first loop on its own where the edge's goes round it, see RING_SHUT): the centre RING_EPS further in than
+    where the body sticks out across (fits); the edge's first level first in from the edge where that fits (RING_NOISE
+    opened); the islands (a group of them where the body
     doesn't get between) first out from them, as far out as the body needs; level k the edge's first one k lane
     spacings in (its gaps by islands filled), less each island's grown that many lane spacings less its lag (each its
     own number, see RING_AREA for an island by the edge), round near the islands (RING_ROUND). count: the loops along

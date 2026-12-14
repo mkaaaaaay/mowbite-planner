@@ -19,7 +19,7 @@ from mowbite_planner import backing  # noqa: E402
 from mowbite_planner.config import LANE, PERIMETER, TRANSIT  # noqa: E402
 from mowbite_planner.export import fingerprint, plan_pieces  # noqa: E402
 from mowbite_planner.footprint import SPIN_BACK, Footprint  # noqa: E402
-from mowbite_planner.mathutil import Pose2D  # noqa: E402
+from mowbite_planner.mathutil import Pose2D, normalize_angle  # noqa: E402
 from mowbite_planner.report import check_plan  # noqa: E402
 from planrules import check_invariants  # noqa: E402
 
@@ -34,6 +34,8 @@ _plans = {}
 
 
 def plan_of(drive, area=AREA, obstacles=(), **more):
+    if drive == 'slope':
+        more.setdefault('angle', 0.0)  # (up the slope)
     key = (drive, tuple(area), tuple(map(tuple, obstacles)), tuple(sorted(more.items())))
     if key not in _plans:
         _plans[key] = plan_coverage(area, list(obstacles), CFG.with_overrides(dict(more, drive=drive)))
@@ -213,6 +215,22 @@ def test_slope_blade_where_the_lanes_end():
             assert plan.stats['drive'] == 'slope'
             assert blade_beyond(plan, lawn) <= 0.005, (ahead, kw)
             assert not check_plan(plan)['blade_over'], (ahead, kw)
+
+
+@pytest.mark.parametrize('up', [0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi])
+def test_slope_up_is_the_angle(up):
+    """slope: angle is the way up the slope, any way round (it was the lanes' direction, 0..pi: half the slopes went
+    down forwards); without an angle, or with the lanes turning from mow to mow, no plan."""
+    plan = plan_of('slope', GARDEN, angle=up)
+    lanes = [s for s in plan.segments if s.kind == LANE]
+    assert plan.angle == pytest.approx(up) and lanes
+    for seg in lanes:
+        a, b = plan.poses[seg.start], plan.poses[seg.end]
+        climbs = (b.x - a.x) * math.cos(up) + (b.y - a.y) * math.sin(up) > 0
+        assert climbs != seg.reverse and abs(normalize_angle(a.yaw - up)) < math.radians(25)
+    for settings in ({}, {'angle': 0.3, 'angle_increment': 0.5}):
+        with pytest.raises(PlanningError, match='drive slope: angle'):
+            plan_coverage(GARDEN, [], CFG.with_overrides(dict(settings, drive='slope')))
 
 
 def test_slope_too_small_refused():

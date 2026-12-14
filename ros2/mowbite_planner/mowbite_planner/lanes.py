@@ -48,6 +48,8 @@ def optimal_angle(region, cfg: PlannerConfig, fallback: float, target=None, room
 
 
 def lane_angle(area, free, cfg: PlannerConfig, lane_region=None, target=None, room=None) -> float:
+    if cfg.drive == 'slope' and cfg.angle is not None:  # (the way up the slope: these lanes have a front)
+        return math.fmod(cfg.angle + cfg.angle_offset, 2.0 * math.pi) % (2.0 * math.pi)
     if cfg.angle is not None:
         a = cfg.angle
     elif cfg.angle_strategy == 'min_width':

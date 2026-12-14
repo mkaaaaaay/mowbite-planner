@@ -417,7 +417,8 @@ def dumbbell(neck):
     from shapely.geometry import box
     from shapely.ops import unary_union
     a, b = Polygon(rounded(6.0, 6.0)), Polygon([(x + 10.0, y) for x, y in rounded(6.0, 6.0)])
-    return list(unary_union([a, b, box(5.5, 3.0 - neck / 2, 10.5, 3.0 + neck / 2)]).simplify(0.001).exterior.coords)[:-1]
+    joined = unary_union([a, b, box(5.5, 3.0 - neck / 2, 10.5, 3.0 + neck / 2)]).simplify(0.001)
+    return list(joined.exterior.coords)[:-1]
 
 
 def test_narrow_parts_loops_with_one_loop():
