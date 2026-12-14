@@ -18,6 +18,7 @@ from .backing import CORNER_STEP
 from .calibread import _constant, _float, _int
 from .config import (DRAWN_CENTRE, DRAWN_HARD, DRAWN_LOOP, LANE, PERIMETER, TRANSIT, TURN, CoveragePlan, Lane,
                      PlannerConfig, PlanningError, SegmentInfo)
+from .handover import _lengths
 from .levels import ring_levels
 from .mathutil import Pose2D, angle_diff
 from .planner import _fixed, _narrow, _spacings, _turning
@@ -266,13 +267,24 @@ def plan_from(form: Any, args: tuple, reach_over: tuple = (), unmowed: tuple = (
     cells = [_cells(c) for c in _list(form.get('cells'), 'cells')]
     starts = [_index(i, 'section_starts') for i in _list(form.get('section_starts'), 'section_starts')]
     sent = dict(poses=poses, segments=segments, angle=_number(form.get('angle'), 'angle'), perimeter_loops=loops,
-                lanes=lanes, stats=_object(form.get('stats'), 'stats'), warnings=_strings(form, 'warnings'),
+                lanes=lanes, stats=_stats(form.get('stats'), poses, segments), warnings=_strings(form, 'warnings'),
                 angles=[_number(a, 'angles') for a in _list(form.get('angles'), 'angles')], section_starts=starts,
                 cells=cells, origins=_object(form.get('origins'), 'origins'),
                 recorded_loops=tuple(_strings(form, 'recorded_loops')) if 'recorded_loops' in form else ())
     boundary, obstacles, _, _, _, drivable, keep_out, margins = args
     return CoveragePlan(lane_spacing=used.lane_spacing, config=own, **sent, **plan_geometry(
         boundary, obstacles, used, drivable, keep_out, margins, reach_over, unmowed, cells, bodies))
+
+
+def _stats(v: Any, poses: List[Pose2D], segments: List[SegmentInfo]) -> Dict[str, Any]:
+    """A plan's stats from elsewhere: the path's lengths worked out here, what's read by name of its type."""
+    stats = _object(v, 'stats')
+    _number(stats.get('planning_time'), 'stats planning_time')
+    left = stats.get('leftovers')
+    if left is not None:
+        _number(_object(left, 'stats leftovers').get('area'), 'stats leftovers area')
+        _index(left.get('passes'), 'stats leftovers passes')
+    return dict(stats, **_lengths(poses, segments))
 
 
 def refused(plan: CoveragePlan) -> str:
@@ -310,6 +322,11 @@ def refused(plan: CoveragePlan) -> str:
             return f'pose {i} doesn\'t face the way to the next one'
     if not -math.pi < poses[-1].yaw <= math.pi:
         return f'pose {n - 1}: heading out of range'
+    # (they check the body against where it was as the map was recorded: only where it has a recorded loop)
+    if plan.recorded_loops and (not plan.config.recorded_loop or plan.recorded_space is None):
+        return 'a recorded loop where this map has none'
+    if set(plan.recorded_loops) - {s.source for s in segs if s.kind == PERIMETER}:
+        return 'a recorded loop that isn\'t a loop of the plan'
     hard = rules(plan)['hard']
     return '; '.join(hard)
 

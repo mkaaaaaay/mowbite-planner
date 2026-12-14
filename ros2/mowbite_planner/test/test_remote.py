@@ -14,7 +14,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 
 from mowbite_planner import PlannerConfig, Pose2D, plan_coverage, remote  # noqa: E402
-from mowbite_planner.config import LANE, TRANSIT  # noqa: E402
+from mowbite_planner.config import LANE, PERIMETER, TRANSIT  # noqa: E402
 from mowbite_planner.export import fingerprint  # noqa: E402
 from mowbite_planner.remote import RemoteError  # noqa: E402
 
@@ -26,6 +26,9 @@ CASES = {
     # the lane spacing auto took and the body turned round: config and geometry from two configs
     'reverse_auto': (dict(BODY, drive='reverse', lane_spacing_mode='auto'), {}),
     'radius0': (dict(BODY, turn_radius=0.0), {}),
+    # the recorded loop (with an outline)
+    'recorded': (dict(BODY, recorded_loop=True,
+                      robot_outline=((0.43, 0.2), (0.43, -0.2), (-0.18, -0.2), (-0.18, 0.2))), {}),
     # no body: no body space, a drive beside the lawn with a part to keep out of
     'bare': (dict(mower_width=0.18, perimeter_passes=3),
              {'start': (5.5, 2.0, math.pi), 'end': (5.5, 2.0), 'drivable': [[(5, 1), (7, 1), (7, 3), (5, 3)]],
@@ -157,3 +160,26 @@ def test_a_plan_breaking_a_rule_is_refused():
                    dict(segments=[dataclasses.replace(s, kind=TRANSIT) for s in segs], poses=out),
                    dict(poses=poses[:i] + [poses[i - 1]] + poses[i + 1:])):
         assert remote.refused(dataclasses.replace(got, **broken)), broken.keys()
+
+
+def test_a_plans_stats_and_recorded_loops_are_its_own():
+    """stats from elsewhere: the path's lengths worked out here, planning_time and leftovers of their type, else no
+    plan (RemoteError: summary and the answer read them); recorded_loops only of this map's recorded loop and its
+    PERIMETER segments, else refused (the body checked against where it was as the map was recorded there)."""
+    plan = planned('radius0')
+    form = remote.unpack(remote.pack(remote.plan_json(plan, args_of('radius0')[2])))
+    got = read_back('radius0', dict(form, stats=dict(form['stats'], path_length=1.0)))
+    assert got.stats['path_length'] == pytest.approx(plan.stats['path_length'])
+    for bad in ({}, dict(form['stats'], planning_time='x'), dict(form['stats'], leftovers={'area': 'x'})):
+        with pytest.raises(remote.RemoteError):
+            read_back('radius0', dict(form, stats=bad))
+    assert not remote.refused(read_back('radius0', form))
+    assert remote.refused(read_back('radius0', dict(form, recorded_loops=['loop-0'])))
+    plan = planned('recorded')
+    form = remote.unpack(remote.pack(remote.plan_json(plan, args_of('recorded')[2])))
+    assert plan.recorded_loops == ('loop-0',) and not remote.refused(read_back('recorded', form))
+    assert remote.refused(read_back('recorded', dict(form, recorded_loops=['loop-0', 'ring-1'])))
+    # (a ring of the plan taken for the recorded loop: its body checked against the recording's space, the loop's
+    # against the map's)
+    ring = next(s for s in plan.segments if s.kind == PERIMETER and s.source not in plan.recorded_loops)
+    assert remote.refused(read_back('recorded', dict(form, recorded_loops=[ring.source])))
