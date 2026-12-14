@@ -23,9 +23,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from mowbite_planner import (PlannerConfig, PlanningError, Pose2D, bodyfit, config, footprint, handover,  # noqa: E402
                              normalize_angle, plan_coverage, planner, quaternion_to_yaw, space, swept_area,
                              transit, yaw_to_quaternion)
-from mowbite_planner.maneuvers import (CORNER_ANGLE, MAX_ARC_STEP, bulb_turn, connect, drive_polyline,  # noqa: E402
-                                       dubins, join, omega, path_length, plan_turn, same_position, sample_arc,
-                                       sample_straight, u_turn)
+from mowbite_planner.maneuvers import (CORNER_ANGLE, MAX_ARC_STEP, arc_towards, bulb_turn, connect,  # noqa: E402
+                                       drive_polyline, dubins, join, omega, path_length, plan_turn, same_position,
+                                       sample_arc, sample_straight, u_turn)
 from mowbite_planner.mathutil import angle_diff  # noqa: E402
 from mowbite_planner.bodyfit import (FIELD_ARC, FIT_LATER, FIT_PLACE, FIT_REACH, FIT_ROUND, FIT_SPOTS,  # noqa: E402
                                      FIT_START, FIT_TRIES, TURN_AHEAD)
@@ -3646,6 +3646,21 @@ def test_rounded_where_min_turn_radius_doesnt_fit():
     assert plan_turn(exit_pose, entry, 0.3, 0.05, room, None, ('u_turn', 'pivot'), least=0.3).name == 'pivot'
     assert plan_turn(exit_pose, entry, 0.3, 0.05, room, None, ('u_turn', 'pivot'), least=0.3, spin=False) is None
     assert plan_turn(exit_pose, entry, 0.3, 0.05, free, None, ('u_turn',), least=0.3) is None
+
+
+def test_no_full_circle_for_straight_on():
+    """A target straight ahead (up to rounding) is no arc at all, not one all the way round (a pirouette where the way
+    carries on straight: 0 rounded to just under it was 2 pi); dubins from a pose to one further along its line the
+    same: straight on."""
+    rng = random.Random(5)
+    for _ in range(2000):
+        h, x, y, d = rng.uniform(-math.pi, math.pi), rng.uniform(-20, 20), rng.uniform(-20, 20), rng.uniform(0.6, 30)
+        poses = arc_towards((x, y), h, (x + d * math.cos(h), y + d * math.sin(h)), 0.25, 0.05)
+        assert poses is None or sum(abs(angle_diff(q.yaw, p.yaw)) for p, q in zip(poses, poses[1:])) < 1e-6
+        a = Pose2D(x, y, h)
+        for m in dubins(a, Pose2D(x + d * math.cos(h), y + d * math.sin(h), h), 0.25, 0.05, loops=False):
+            ps = m.pieces[0].poses
+            assert sum(abs(angle_diff(q.yaw, p.yaw)) for p, q in zip(ps, ps[1:])) < 1e-6
 
 
 def test_dubins():

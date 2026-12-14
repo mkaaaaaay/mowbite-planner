@@ -49,6 +49,8 @@ SAME_POSITION = 1e-6
 # m, the radii a corner gets where the body doesn't fit round it (more would leave a lot of the corner unmowed)
 BODY_RADII = (0.25, 0.5, 1.0)
 _EPS = 1e-9
+# rad, an arc this much short of all the way round is none (a target straight ahead, rounded)
+FULL_CIRCLE_SLACK = 1e-9
 
 
 @dataclass
@@ -259,6 +261,12 @@ def detour_turn(exit_pose: Pose2D, entry: XY, radius: float, step: float, fits: 
     return None
 
 
+def _round_the_circle(angle: float) -> float:
+    """angle as 0..2 pi, turning that far round the circle: just under 2 pi (0 rounded to under it) is 0."""
+    got = angle % (2.0 * math.pi)
+    return 0.0 if got > 2.0 * math.pi - FULL_CIRCLE_SLACK else got
+
+
 def arc_towards(a: XY, heading: float, target: XY, radius: float, step: float) -> Optional[List[Pose2D]]:
     """Forwards on a circle of `radius` from a (facing heading) until the mower faces target, turning towards
     it. None if target lies inside that circle."""
@@ -269,8 +277,7 @@ def arc_towards(a: XY, heading: float, target: XY, radius: float, step: float) -
         return None
     # the tangent from target touches the circle acos(r / d) off the line from the centre to target
     tangent = math.atan2(target[1] - cy, target[0] - cx) - s * math.acos(radius / d)
-    sweep = math.fmod(s * (tangent - math.atan2(a[1] - cy, a[0] - cx)), 2.0 * math.pi)
-    sweep = sweep + 2.0 * math.pi if sweep < 0.0 else sweep
+    sweep = _round_the_circle(s * (tangent - math.atan2(a[1] - cy, a[0] - cx)))
     return sample_arc(a[0], a[1], heading, radius, s * sweep, step)
 
 
@@ -379,7 +386,7 @@ def _dubins_ways(exit_pose: Pose2D, entry: Pose2D, r: float, loops: bool,
         return p.x - s * r * math.sin(p.yaw), p.y + s * r * math.cos(p.yaw)
 
     def turn(h0: float, h1: float, s: float) -> float:
-        return s * ((s * (h1 - h0)) % (2.0 * math.pi))  # from heading h0 to h1 turning s (1 left, -1 right) round
+        return s * _round_the_circle(s * (h1 - h0))  # from heading h0 to h1 turning s (1 left, -1 right) round
 
     toward = 1.0 if (entry.y - exit_pose.y) * math.cos(exit_pose.yaw) >= \
         (entry.x - exit_pose.x) * math.sin(exit_pose.yaw) else -1.0
