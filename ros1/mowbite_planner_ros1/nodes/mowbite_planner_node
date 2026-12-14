@@ -154,8 +154,9 @@ OpenMower RPCs (xbot_monitoring, JSON-RPC over MQTT):
 leftovers_auto: after every finished mow planner.leftovers by itself, armed. Where its passes mow LEFTOVERS_AUTO_MIN m2
 at least the mower is sent out again for them (the start_mowing action), once it's idle in its dock with no emergency
 and no rain (rain only counts with /mower_logic/rain_mode on). Once a mow: the leftovers' job starts no other. Not
-while the MowBite Updater holds the starts (mowbite/hold on the mower's own broker 127.0.0.1:1883, see HoldReader),
-nor when the node can't tell whether it does (the parameter hold false: never held).
+after a mow an area was skipped in (AREA_SKIPPED; skip_path sends no event). Not while the MowBite Updater holds the
+starts (mowbite/hold on the mower's own broker 127.0.0.1:1883, see HoldReader), nor when the node can't tell whether it
+does (the parameter hold false: never held).
 
 PLAN_AHEAD_DELAY s after the map or the settings last changed every active mowing area is planned ahead like
 planner.plan plans it, so the app's preview and the next mow find their plan at once.

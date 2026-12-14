@@ -656,8 +656,9 @@ class PlannerCore:
         self.timing = self.read_timing()
         self.served = collections.deque(maxlen=64)
         # whether the robot got a plan since the last JOB_COMPLETE (only then the job's leftovers_auto sends it out),
-        # the ids of the jobs finished last (a JOB_COMPLETE once a job)
-        self.handed, self.finished_jobs = False, collections.deque(maxlen=32)
+        # whether an area was skipped in that job (AREA_SKIPPED: then it doesn't), the ids of the jobs finished last (a
+        # JOB_COMPLETE once a job)
+        self.handed, self.skipped, self.finished_jobs = False, False, collections.deque(maxlen=32)
         self.boot = os.urandom(8).hex()  # (this run's: the steady clock's times of armed leftovers are its own)
         # planner.leftovers armed: {'until': when it ends (unix s), 'steady': (boot, when on time.monotonic), 'plans': {area id: its leftovers' plan or
         # None}, 'served': the robot got one of them, 'job': the id of the job it got them in (None: none known),
@@ -1169,6 +1170,9 @@ class PlannerCore:
                 self.job_change.notify_all()
             self.armed_job(job_id)
             return
+        if event.get('type') == 'AREA_SKIPPED':
+            self.skipped = True  # (the app's or a button's: what's left there is left on purpose)
+            return
         if event.get('type') == 'JOB_COMPLETE':
             job_id = event.get('job_id') or ''
             if job_id and job_id in self.finished_jobs:
@@ -1177,6 +1181,7 @@ class PlannerCore:
             if job_id:
                 self.finished_jobs.append(job_id)
             handed, self.handed = self.handed, False
+            skipped, self.skipped = self.skipped, False
         if event.get('type') in ('JOB_RESET', 'JOB_COMPLETE'):
             self.unpin()  # (the job's plans aren't resumed any more)
             refused, self.refused_job = self.refused_job, None
@@ -1186,6 +1191,7 @@ class PlannerCore:
                 self.loginfo('MowBite Planner: the job ended without a plan (it was refused one): not a finished mow')
                 return
         if event.get('type') == 'JOB_RESET':
+            self.skipped = False
             armed = self.armed
             if armed is not None and armed['served']:  # (the leftovers' job thrown away: the next mow is a whole one)
                 self.keep_armed(None)
@@ -1202,8 +1208,8 @@ class PlannerCore:
             return
         with self.job_change:
             self.job = event.get('job_id') or ''
-        self.drive_thread = threading.Thread(target=self.after_mow, args=(event.get('job_id'), time.time(), handed),
-                                             daemon=True)
+        self.drive_thread = threading.Thread(target=self.after_mow, args=(event.get('job_id'), time.time(), handed,
+                                                                         skipped), daemon=True)
         self.drive_thread.start()
         base = self.current.base
         with self.lock:
@@ -1462,15 +1468,19 @@ class PlannerCore:
             return self.drive
         return self.drive_check(params.get('job_id'), params.get('file'), params.get('area_id'))
 
-    def after_mow(self, job_id, ended=None, handed=True):
+    def after_mow(self, job_id, ended=None, handed=True, skipped=False):
         """What follows a finished mow (ended: when, unix s): its planner.drive and timing, then with leftovers_auto
-        what it left (handed: where the robot got a plan for it, else not)."""
+        what it left (handed: where the robot got a plan for it, else not; skipped: an area was skipped in it, not)."""
         self.track_written(job_id)
         self.drive_after(job_id, ended)
         if not self.current.leftovers_auto:
             return
         if not handed:
             self.loginfo('MowBite Planner: no plan went to the mower for job %s, its leftovers not mowed by itself',
+                         job_id or '(no id)')
+            return
+        if skipped:
+            self.loginfo('MowBite Planner: an area was skipped in job %s, its leftovers not mowed by itself',
                          job_id or '(no id)')
             return
         try:

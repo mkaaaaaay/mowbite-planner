@@ -3137,6 +3137,33 @@ def test_job_complete_once_a_job(planner, monkeypatch):
     assert after == ['j2', None]
 
 
+def test_leftovers_auto_not_after_a_skip(planner, monkeypatch):
+    """leftovers_auto: a job an area was skipped in (AREA_SKIPPED, the app's or a button's skip) doesn't send the mower
+    out again for what it left; the next job without one does, a skip in a job thrown away (JOB_RESET) doesn't
+    count."""
+    rpc('planner.settings.set', {'robot_width': 0.4, 'robot_front': 0.43, 'robot_rear': 0.14, 'edges': 'recorded',
+                                 'leftovers_auto': True})
+    send_map(the_map())
+    after = []
+    monkeypatch.setattr(planner, 'leftovers_after', after.append)
+
+    def mowed(job_id, *events):
+        planner.handle(request())
+        for kind in events:
+            mower_event(type=kind, job_id=job_id)
+        mower_event(type='JOB_COMPLETE', job_id=job_id)
+        planner.drive_thread.join(60.0)
+
+    mowed('j1', 'AREA_SKIPPED')
+    assert after == [] and any('an area was skipped in job j1' in line for _, line in rospy.log)
+    mowed('j2')
+    assert after == ['j2']
+    mower_event(type='AREA_SKIPPED', job_id='j3')
+    mower_event(type='JOB_RESET', job_id='j3')
+    mowed('j4')
+    assert after == ['j2', 'j4']
+
+
 def test_armed_leftovers_on_a_steady_clock(planner, monkeypatch):
     """Armed leftovers last LEFTOVERS_ARMED by the steady clock, the wall clock going back makes them last no longer;
     served, LEFTOVERS_JOB at most though bound to their job. After a restart by the wall clock, no longer than they'd
