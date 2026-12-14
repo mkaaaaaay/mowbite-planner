@@ -1035,3 +1035,11 @@ def test_version_in_one_place():
 def test_files_version():
     """One number for the files kept next to the settings file, in the package (MowBite OS' table goes by it)."""
     assert type(mowbite_planner.FILES_VERSION) is int and mowbite_planner.FILES_VERSION >= 1
+
+
+def test_preview_only_asked_for(node):
+    """preview is a request's (an override), never the node's: set on the node every plan would be one never driven
+    (no pin, not served)."""
+    assert node.set_parameters([Parameter('preview', value=True)])[0].successful
+    assert node.values()['preview'] is False
+    assert node.values([override('preview', True)])['preview'] is True

@@ -800,6 +800,7 @@ class MowbitePlannerNode(Node):
         """The node's parameters (name: value) with a request's overrides (rcl_interfaces/Parameter) on top.
         Raises ValueError for an unknown name, a wrong type or a bad value."""
         values = {name: self._param(name) for name in PARAMETERS}
+        values['preview'] = False  # (a request's only: set on the node every plan would be one never driven)
         for msg in overrides:
             p = Parameter.from_parameter_msg(msg)
             if p.name not in PARAMETERS:
