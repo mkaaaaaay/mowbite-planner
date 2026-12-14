@@ -298,3 +298,24 @@ def test_backing_out_of_a_dead_end():
     assert abs(res.samples[-1][3]) < 0.05 and evaluate(plan, res)['body']['places'] == []
     forwards = simulate(plan, MowerModel.realistic(0))
     assert evaluate(plan, forwards)['body']['worst'] > 0.1
+
+
+def test_tracking_to_its_own_segment():
+    """tracking measures how far off the way around the plan pose the controller was at (in its section), by that
+    pose's kind: 12 cm off a lane towards the next one 19 cm away is 12 cm (the next lane's 7 cm before), a turn's
+    is the turn's."""
+    from mowbite_planner.config import LANE, TURN, CoveragePlan, SegmentInfo
+    from mowbite_sim.simulate import tracking
+    poses = [Pose2D(0.1 * i, 0.0, 0.0) for i in range(51)] + [Pose2D(5.0 + 0.19 * math.sin(math.pi * k / 10),
+                                                                     0.095 - 0.095 * math.cos(math.pi * k / 10),
+                                                                     math.pi * k / 10) for k in range(1, 10)] + \
+        [Pose2D(5.0 - 0.1 * i, 0.19, math.pi) for i in range(51)]
+    segments = [SegmentInfo(LANE, 0, 50, False, '', 0), SegmentInfo(TURN, 50, 60, False, '', 0),
+                SegmentInfo(LANE, 60, 110, False, '', 0)]
+    plan = CoveragePlan(poses=poses, segments=segments, angle=0.0, lane_spacing=0.19, perimeter_loops=[], lanes=[],
+                        stats={}, warnings=[], section_starts=[0])
+    samples = [(0.0, 0.1 * i, 0.12, 0.0, 0.1 * i, 0.12, 0.0, True, PATH, i) for i in range(5, 45)]
+    samples += [(0.0, 5.3, 0.095, 0.5 * math.pi, 5.3, 0.095, 0.0, True, PATH, 55)] * 4
+    got = tracking(plan, samples)
+    assert got['lane']['max'] == pytest.approx(0.12, abs=1e-6) and got['lane']['p50'] == pytest.approx(0.12, abs=1e-6)
+    assert got['turn']['max'] == pytest.approx(0.11, abs=0.002)

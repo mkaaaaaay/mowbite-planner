@@ -34,6 +34,7 @@ MowerModel.realistic(seed) like a real one with RTK (its errors calibrated on th
 #   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 #   SOFTWARE.
 
+import bisect
 import collections
 import dataclasses
 import math
@@ -42,7 +43,6 @@ from typing import Any, Callable, Deque, Dict, List, Mapping, Optional, Sequence
 
 from shapely.geometry import LineString, Point
 from shapely.prepared import prep
-from shapely.strtree import STRtree
 
 from mowbite_planner.config import LANE, PERIMETER, TRANSIT, TURN, CoveragePlan, PlanningError
 from mowbite_planner.export import plan_pieces
@@ -106,6 +106,8 @@ BLADE_PIECE = 400
 PLACE = 0.3
 # evaluate: how far off the plan, looked at every that many samples (a controller cycle each)
 TRACK_EVERY = 4
+# plan poses before and after the one the controller is at whose way tracking measures to (in its section)
+TRACK_AROUND = 8
 # simulate's progress: said every that many controller cycles, s of a path's poses a step from mower_logic's ways to
 # its first pose and its sleeps on top of drive_time's guess
 PROGRESS_TICKS = 200
@@ -1098,32 +1100,33 @@ def body_places(plan: CoveragePlan, samples: Sequence[Tuple], modes: Sequence[st
 
 def tracking(plan: CoveragePlan, samples: Sequence[Tuple]) -> Dict[str, Dict[str, float]]:
     """How far the mower really was off the plan's way while following it, by the kind of segment its controller was
-    on: {kind: {'p50', 'p95', 'max'}} in m, and 'estimate': how far off it thought it was."""
-    kinds = {}
+    on: {kind: {'p50', 'p95', 'max'}} in m (to the way TRACK_AROUND poses around the plan pose it was at, in its
+    section: not to a lane next to it), and 'estimate': how far off it thought it was."""
+    n = len(plan.poses)
+    kinds = [TRANSIT] * n
     for seg in plan.segments:
         for i in range(seg.start, seg.end):
             kinds[i] = seg.kind
-    lines, kind_of = [], []
-    for i in range(len(plan.poses) - 1):
-        a, b = plan.poses[i], plan.poses[i + 1]
-        if (a.x, a.y) != (b.x, b.y):
-            lines.append(LineString([(a.x, a.y), (b.x, b.y)]))
-            kind_of.append(kinds.get(i, TRANSIT))
+    firsts = sorted(set(plan.section_starts or [0]) | {0})
     out: Dict[str, Dict[str, float]] = {}
-    follow = [s for s in samples if s[8] == PATH][::TRACK_EVERY]
-    if not lines or not follow:
+    follow = [s for s in samples if s[8] == PATH and len(s) > 9 and 0 <= s[9] < n][::TRACK_EVERY]
+    if n < 2 or not follow:
         return out
-    tree = STRtree(lines)
     by: Dict[str, List[float]] = collections.defaultdict(list)
-    points = [Point(s[1], s[2]) for s in follow]
-    if hasattr(tree, 'query_nearest'):  # (shapely 2: all at once)
-        (i, j), d = tree.query_nearest(points, return_distance=True, all_matches=False)
-        for k, dist in zip(j.tolist(), d.tolist()):
-            by[kind_of[k]].append(dist)
-    else:
-        for q in points:
-            k = int(tree.nearest(q))
-            by[kind_of[k]].append(lines[k].distance(q))
+    for s in follow:
+        k = s[9]
+        first = firsts[bisect.bisect_right(firsts, k) - 1]
+        after = bisect.bisect_right(firsts, k)
+        last = (firsts[after] if after < len(firsts) else n) - 1
+        a, b = max(first, k - TRACK_AROUND), min(last, k + TRACK_AROUND)
+        best = math.inf
+        for i in range(a, max(a + 1, b)):
+            p, q = plan.poses[i], plan.poses[min(i + 1, b)]
+            dx, dy = q.x - p.x, q.y - p.y
+            t = ((s[1] - p.x) * dx + (s[2] - p.y) * dy) / (dx * dx + dy * dy) if dx or dy else 0.0
+            t = min(1.0, max(0.0, t))
+            best = min(best, math.hypot(s[1] - p.x - t * dx, s[2] - p.y - t * dy))
+        by[kinds[min(k, n - 2)]].append(best)
     est = [math.hypot(s[1] - s[4], s[2] - s[5]) for s in follow]
     by['estimate'] = est
     for kind, ds in by.items():
