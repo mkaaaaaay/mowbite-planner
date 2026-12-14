@@ -363,12 +363,16 @@ def _told(starts: Dict[str, Any], got: Dict[str, list]) -> List[str]:
 def backed_out(plan: CoveragePlan) -> CoveragePlan:
     """back_out without arrives, see the module: where the body doesn't turn on the spot whatever way at a section's
     last pose (none where the next section goes on from there facing its way), it backs up along the section's way to
-    the last pose before it where it does having backed up and fits all along (BACK_OUT_MAX m at most), stays where
-    there's none. stats['back_out']: {'places': [[x, y, m backing up]], 'stuck': [[x, y]] (the last pose), and where
-    it backs up 'corners' (turned backing up, see _back)}."""
+    the last pose before it where it does having backed up and fits all along (BACK_OUT_MAX m at most); where there's
+    none the section ends at its last pose where the body turns, the rest left out (unmowed rather than a turn with no
+    room, mkay 24.11.), stays where none does. stats['back_out']: {'places': [[x, y, m backing up]], 'ended': [[x, y,
+    m left out]], 'stuck': [[x, y]] (the last pose), and where it backs up 'corners' (turned backing up, see
+    _back)}."""
     fp = plan_footprint(plan)
     places: List[list] = []
+    ended: List[list] = []
     stuck: List[list] = []
+    cut: List[Tuple[int, int]] = []
     backs: Dict[int, int] = {}
     bounds = _bounds(plan) if fp is not None and plan.poses else []
     for n, (first, e) in enumerate(bounds):
@@ -391,19 +395,31 @@ def backed_out(plan: CoveragePlan) -> CoveragePlan:
         if to is not None and _fits_back(plan, fp, to, e):
             backs[e] = to
             places.append(_at(p) + [round(d, 2)])
-        else:
+            continue
+        turns = next((i for i in range(e - 1, first - 1, -1) for q in (plan.poses[i],)
+                      if fp.fits_turn(q.x, q.y, q.yaw, q.yaw + math.pi)), None)
+        if turns is None:
             stuck.append(_at(p))
-    stats = dict(plan.stats, back_out={'places': places, 'stuck': stuck})
+            continue
+        cut.append((turns + 1, e + 1))
+        ended.append(_at(p) + [round(sum(math.hypot(plan.poses[i + 1].x - plan.poses[i].x,
+                                                    plan.poses[i + 1].y - plan.poses[i].y)
+                                         for i in range(turns, e)), 2)])
+    stats = dict(plan.stats, back_out={'places': places, 'stuck': stuck, 'ended': ended})
     warnings = list(plan.warnings)
     if places:
         warnings.append(f'{len(places)} sections back up out of a dead end where they end, '
                         f'{sum(m for _, _, m in places):.1f} m backing up: at ' +
                         ', '.join(f'({x:.2f}, {y:.2f})' for x, y, _ in places))
+    if ended:
+        warnings.append(f'{len(ended)} sections end earlier where the body doesn\'t turn on the spot and backing up '
+                        f'gets to no place it does, {sum(m for _, _, m in ended):.1f} m left out: at ' +
+                        ', '.join(f'({x:.2f}, {y:.2f})' for x, y, _ in ended))
     if stuck:
         warnings.append(f'{len(stuck)} sections end where the body doesn\'t turn on the spot and backing up gets to no '
                         'place it does: at ' + ', '.join(f'({x:.2f}, {y:.2f})' for x, y in stuck))
     out = dataclasses.replace(plan, stats=stats, warnings=warnings)
-    return _rebuilt(out, [], backs) if backs else out
+    return _rebuilt(out, cut, backs) if backs or cut else out
 
 
 def _first_reached(poses: List[Pose2D], a: int, last: int, gets_to: Callable[[Pose2D], bool]) -> Optional[int]:

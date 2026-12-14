@@ -312,7 +312,28 @@ def test_backed_out_where_the_turn_on_the_spot_doesnt_fit():
     backs_up_right(got)
     # where it ends in the square nothing changes; where no pose behind it fits it stays as it was
     p = corridor(((1.0, 2.0),), back_out=True)
-    assert backed_out(p).poses == p.poses and backed_out(p).stats['back_out'] == {'places': [], 'stuck': []}
+    assert backed_out(p).poses == p.poses and backed_out(p).stats['back_out'] == {'places': [], 'stuck': [],
+                                                                                  'ended': []}
+    p = corridor(((4.5, 8.5),), back_out=True)
+    assert backed_out(p).poses == p.poses and backed_out(p).stats['back_out']['stuck'] == [[8.5, 2.0]]
+
+
+def test_backed_out_ends_earlier_where_backing_up_doesnt_get_there(monkeypatch):
+    """OpenMower (no arrives): where backing up gets to no pose the body turns at (further than BACK_OUT_MAX), the
+    section ends at its last pose where it does, the rest left out (unmowed rather than a turn with no room, mkay
+    24.11.), said; where none of the section's poses does it stays as it was (stuck)."""
+    from mowbite_planner import starts
+    from mowbite_planner.sweep import plan_footprint
+    monkeypatch.setattr(starts, 'BACK_OUT_MAX', 1.0)
+    p = corridor(back_out=True)
+    got = backed_out(p)
+    last = got.poses[-1]
+    assert got.stats['back_out']['stuck'] == [] and got.stats['back_out']['places'] == []
+    assert got.poses == p.poses[:len(got.poses)] and 3.0 < last.x < 3.9
+    assert plan_footprint(got).fits_turn(last.x, last.y, last.yaw, last.yaw + math.pi)
+    (x, y, m), = got.stats['back_out']['ended']
+    assert [x, y] == [8.5, 2.0] and m == pytest.approx(8.5 - last.x, abs=0.01)
+    assert [w for w in got.warnings if 'end earlier' in w]
     p = corridor(((4.5, 8.5),), back_out=True)
     assert backed_out(p).poses == p.poses and backed_out(p).stats['back_out']['stuck'] == [[8.5, 2.0]]
 
