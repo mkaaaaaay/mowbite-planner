@@ -57,7 +57,7 @@ def _planned(args: tuple, kw: Dict[str, Any]) -> Tuple[CoveragePlan, Any]:
         return _plan_coverage(*args, **kw), kw.get('probe')
     boundary, obstacles, _, start, end, drivable, keep_out, margins = args
     area = _Area(boundary, obstacles, start, end, drivable, keep_out, margins, kw.get('reach_over', ()),
-                 kw.get('unmowed', ()), kw.get('bodies', ()))
+                 kw.get('unmowed', ()), kw.get('bodies', ()), kw.get('own_ends', True))
     return _final(area, _completed(area, _plan_coverage(*args, **kw))), kw.get('probe')
 
 
@@ -117,7 +117,8 @@ def _coverage(boundary, obstacles, cfg: PlannerConfig, start, end, drivable, kee
               unmowed, arrives: Optional[Arrives], progress: Optional[Report], bodies=()) -> CoveragePlan:
     """plan_coverage with cfg checked, every pose forwards (drive reverse: the outermost loop as recorded goes the
     other way round, see _new_route)."""
-    area = _Area(boundary, obstacles, start, end, drivable, keep_out, margins, reach_over, unmowed, bodies)
+    area = _Area(boundary, obstacles, start, end, drivable, keep_out, margins, reach_over, unmowed, bodies,
+                 arrives is None)
     auto = mowed is None and cfg.lane_spacing_mode == 'auto'
     area.progress, area.stage = Progress(progress, 1 if mowed is not None else SPACING_CANDIDATES + 3 if auto else 3), \
         'spacing' if auto else 'route'
@@ -165,10 +166,10 @@ class _Area:
     """One area's input, planned with a config: in a process of the pool where there's one."""
 
     def __init__(self, boundary, obstacles, start, end, drivable, keep_out, margins, reach_over, unmowed=(),
-                 bodies=()) -> None:
+                 bodies=(), own_ends: bool = True) -> None:
         self.boundary, self.obstacles, self.start, self.end = boundary, obstacles, start, end
         self.drivable, self.keep_out, self.margins, self.reach_over = drivable, keep_out, margins, reach_over
-        self.unmowed, self.bodies = unmowed, bodies
+        self.unmowed, self.bodies, self.own_ends = unmowed, bodies, own_ends
         self._lawn = None
         self.progress, self.stage = Progress(None, 1), 'route'  # (plan_coverage's, a plan planned through a step)
 
@@ -182,11 +183,11 @@ class _Area:
     def one(self, c: PlannerConfig, **more: Any) -> Any:
         return _plan_coverage(self.boundary, self.obstacles, c, self.start, self.end, self.drivable, self.keep_out,
                               self.margins, reach_over=self.reach_over, unmowed=self.unmowed, bodies=self.bodies,
-                              **more)
+                              own_ends=self.own_ends, **more)
 
     def later(self, c: PlannerConfig, **more: Any) -> Tuple['Future', tuple, Dict[str, Any]]:
         args = (self.boundary, self.obstacles, c, self.start, self.end, self.drivable, self.keep_out, self.margins)
-        kw = dict(reach_over=self.reach_over, unmowed=self.unmowed, bodies=self.bodies, **more)
+        kw = dict(reach_over=self.reach_over, unmowed=self.unmowed, bodies=self.bodies, own_ends=self.own_ends, **more)
         return _later(args, kw), args, kw
 
     def got(self, planning: Tuple['Future', tuple, Dict[str, Any]], probe: Any) -> CoveragePlan:
@@ -415,7 +416,7 @@ def _plan_coverage(boundary: Sequence[Sequence[float]], obstacles: Sequence[Sequ
                    keep_out: Sequence[Sequence[Sequence[float]]] = (), margins: Sequence[Optional[float]] = (),
                    probe: Any = False, mowed=None, edge_slots: bool = False,
                    reach_over: Sequence[Sequence[Sequence[float]]] = (),
-                   unmowed: Sequence[Sequence[Sequence[float]]] = (), bodies=()) -> CoveragePlan:
+                   unmowed: Sequence[Sequence[Sequence[float]]] = (), bodies=(), own_ends: bool = True) -> CoveragePlan:
     """Plans the coverage path of one area.
 
     boundary: [(x, y), ...] of the outline, obstacles: a list of those for no-go zones, all in metres in one flat frame
@@ -432,9 +433,10 @@ def _plan_coverage(boundary: Sequence[Sequence[float]], obstacles: Sequence[Sequ
     none given: the setting). mowed (a geometry, where the blade went on a mow): no loops and lanes, only moves over
     what that left (complete.leftovers), the one nearest start first; stats['leftovers'] says how much. edge_slots: the
     slots by the edge too narrow for the body closed in free (see _edge_gaps; plan_coverage leaves that to the loops'
-    levels). bodies: see space._body_space. An obstacle without an area (fewer than 3 points, or all on one line) is
-    left out, said in the warnings where it lies in the area. Raises PlanningError when there's nothing to plan, or a
-    setting or point is out of range (every coordinate within MAX_COORDINATE of the origin).
+    levels). bodies: see space._body_space. own_ends: whoever drives the plan gets away from its end itself, unchecked
+    (no arrives: mower_logic), see bodyfit._fit_body. An obstacle without an area (fewer than 3 points, or all on one
+    line) is left out, said in the warnings where it lies in the area. Raises PlanningError when there's nothing to
+    plan, or a setting or point is out of range (every coordinate within MAX_COORDINATE of the origin).
     """
     timer = _Timer(time.perf_counter())
     cfg = config or PlannerConfig()
@@ -467,6 +469,7 @@ def _plan_coverage(boundary: Sequence[Sequence[float]], obstacles: Sequence[Sequ
     if isinstance(probe, dict):  # (what _left_alone needs: plan_coverage may ask for this spacing's later)
         probe['alone'] = (space.free, loop_rings, passes, 0.5 * cfg.mower_width)
     route, start_xy = _new_route(cfg, space, footprint, rings_of, passes, start, end, boundary)
+    route.own_ends = own_ends
     if space.recorded_off:
         route.warnings.append('recorded_loop ignored: ' + space.recorded_off)
     route.warnings += shapeless(obstacles, space.area) + [cfg.offset_floored] * bool(cfg.offset_floored)

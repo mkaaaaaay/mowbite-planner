@@ -2604,6 +2604,24 @@ def test_dead_end_left_out(monkeypatch):
                                             arrives=lambda pose, came: True).stats
 
 
+def test_dead_end_stuck_ends_the_plan(monkeypatch):
+    """Where leaving out the ends and starts doesn't make the way between them fit (stuck), the plan ends where the
+    section before does, the rest unmowed rather than mower_logic turning with no room for the body (Vollanalyse 2,
+    planer03-dienste-b F3)."""
+    from mowbite_planner import ends as ends_module
+    shape = [(0, 0), (6, 0), (6, 3), (3.3, 3), (3.3, 13), (2.7, 13), (2.7, 3), (0, 3)]
+    cfg = PlannerConfig(**dict(MOWER, **NX60I))
+    monkeypatch.setattr(bodyfit, 'FIT_TRIES_M', 0.0)
+    monkeypatch.setattr(bodyfit, 'FIT_TRIES', 50)
+    monkeypatch.setattr(ends_module, '_pair', lambda *a, **k: None)
+    plan = plan_coverage(shape, [], cfg, start=(1, 1, 0.0))
+    check_invariants(plan, cfg)
+    got = plan.stats['left_ends']
+    assert got['stuck'] and got['unmowed_m2'] > 0
+    assert check_plan(plan)['body_out'] == []
+    assert any('the rest of the plan left out' in w for w in plan.warnings)
+
+
 def test_body_fit_tries_grow_with_the_area(monkeypatch):
     """A bigger area has more places where the body sticks out: FIT_TRIES_M tries a metre of the edges of the space the
     body may take where that's more than FIT_TRIES. And where the plan's tries are used up the way to its start still
@@ -3223,9 +3241,12 @@ def test_loops_turn_round_in_dead_ends():
     the body can't follow it round: in along one side as deep as it turns on the spot, round there, out along the other
     (trace.HAIR_TURN; mkay 31.10.), not left to the safety net (it left 4 and 9 m of the loops out at the ends): it
     does next to nothing (1.2 m of the outermost loop keeping the margins like the others, mkay 10.11.), all but the
-    tips mowed. Not at a bend of a wider part (test_loop_further_in_round_a_bend)."""
+    tips mowed. Not at a bend of a wider part (test_loop_further_in_round_a_bend). Without arrives the path's end gets a
+    way to where the body turns round (bodyfit, own_ends), more of the loops left out there, more mowed all the same."""
     cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=math.pi / 2, perimeter_passes=3, spin_margin=0.0))
-    plan = plan_coverage(WINDING, [], cfg)
+    own = plan_coverage(WINDING, [], cfg)
+    assert check_plan(own)['body_out'] == [] and coverage(own, cfg) > 0.94
+    plan = plan_coverage(WINDING, [], cfg, arrives=lambda pose, came: True)
     check_invariants(plan, cfg)
     assert plan.stats['lanes'] == 0 and check_plan(plan)['body_out'] == []
     assert plan.stats['body_fit']['origins']['rings']['m'] < 1.5 and coverage(plan, cfg) > 0.92

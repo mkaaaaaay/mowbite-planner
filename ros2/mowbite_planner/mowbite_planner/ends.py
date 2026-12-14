@@ -27,8 +27,9 @@ def left_ends(plan: CoveragePlan) -> CoveragePlan:
     the end of the one before and the start of the next left out as far as it takes for the way between them to fit:
     of the poses OVER_STEP m apart the pair leaving the least out, BACK_OUT_MAX m of either at most first, else any
     further on (OVER_FAR apart: the rest of the section, the next ones' too); a section ending backing up (backed_out)
-    ends there. Where none fits (OVER_TRIES each), as it was: the report finds it. stats['left_ends']: {'places': [[x, y, m left
-    out]], 'stuck': [[x, y]], 'unmowed_m2'}, _fit_body's unchecked places it settles taken off its warning."""
+    ends there. Where none fits (OVER_TRIES each), the plan ends where the section before does (stuck).
+    stats['left_ends']: {'places': [[x, y, m left out]], 'stuck': [[x, y]], 'unmowed_m2'}, _fit_body's unchecked
+    places it settles taken off its warning."""
     fp = plan_footprint(plan, blade=False)
     bounds = _bounds(plan) if fp is not None and plan.poses else []
     if len(bounds) < 2:
@@ -65,9 +66,10 @@ def left_ends(plan: CoveragePlan) -> CoveragePlan:
             if (d >= begins[-1][0] + OVER_STEP or j in starts) and j + 1 not in starts:
                 begins.append((d, j))
         got = _pair(fp, poses, back, ends, begins)
-        if got is None:
+        if got is None:  # (no start further on gets there either: the plan ends here, unmowed rather than a contact)
             stuck.append(_at(b))
-            continue
+            cut.append((s, n))
+            break
         i, j = got
         cut += [(i + 1, e + 1), (s, j)]
         places.append(_at(b) + [round(sum(hop(k) for k in range(i + 1, e + 1)) +
@@ -91,14 +93,15 @@ def left_ends(plan: CoveragePlan) -> CoveragePlan:
         width = plan.config.mower_width if plan.config is not None else 0.0
         if width > 0:
             report['unmowed_m2'] = round(swept_area(plan, width).difference(swept_area(out, width)).area, 3)
+    if places:
         out.warnings.append(f'{len(places)} places where mower_logic would turn with no room for the body between '
                             f'sections: their ends and starts left out, {sum(m for _, _, m in places):.1f} m of the '
                             f'path, {report["unmowed_m2"]:.2f} m2 more unmowed: at ' +
                             ', '.join(f'({x:.2f}, {y:.2f})' for x, y, _ in places))
     if stuck:
-        out.warnings.append(f'{len(stuck)} places where mower_logic turns between sections with no room for the body '
-                            'and leaving out more doesn\'t help: at ' + ', '.join(f'({x:.2f}, {y:.2f})'
-                                                                                     for x, y in stuck))
+        out.warnings.append(f'{len(stuck)} places where mower_logic would turn between sections with no room for the '
+                            'body and leaving out more doesn\'t help: the rest of the plan left out from ' +
+                            ', '.join(f'({x:.2f}, {y:.2f})' for x, y in stuck))
     return out
 
 

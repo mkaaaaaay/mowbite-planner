@@ -606,8 +606,9 @@ def _fit_body(route: BodyRoute, poses: List[Pose2D],
     alone()
     # (where the body doesn't fit by the path's end, the dock, it ends before: no place left out where the path would
     # jump last and that and what's after leave FIT_START m of loops and lanes out at most, it gets to the end itself;
-    # also where nothing after the jump fits, len(out))
-    ended = jumps and 0 < jumps[-1][0] <= len(out) and \
+    # also where nothing after the jump fits, len(out), where it's up to whoever drives the path to get away from its
+    # end unchecked: route.own_ends)
+    ended = jumps and 0 < jumps[-1][0] < len(out) + getattr(route, 'own_ends', True) and \
         sum(cut[jumps[-1][0]:]) + sum(hop(o) for o in jumps[-1][1] if mows[o]) <= FIT_START
     if ended:
         r = jumps.pop()[0]
