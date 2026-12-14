@@ -68,6 +68,9 @@ START_DEPTH = 0.05
 START_INTO = 0.15
 # m2 of the body in an obstacle past that at a start for it to count (_plan_transit's stuck)
 STUCK = 1e-6
+# m, how much deeper the body may be in an obstacle than where it was while recording it at a start for any way out of
+# there (straight on); further the mower and the map don't go together
+START_DEEP = 0.3
 # m along the line it stands by at most the way out of such a start goes first, where turning there sticks out
 ALONG = 3.0
 # the headings the way out of such a start tries turning to on the spot, this far apart
@@ -324,8 +327,8 @@ def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Se
     the body fits as ever from where it first does); where none of those fits, first along the line of rings closest
     to at (the way at faces along it, as far beside it as at), ALONG m at most, from each of its points so. fits:
     the body's Footprint of the ways (room no matter, its corners). inside (the obstacles, a start's): where the body
-    is in one further than room has, it may be that deep in them all along (_into), no deeper; turning only where that's
-    START_INTO at most, else straight on only."""
+    is in one further than room has, it may be that deep in the ones it's in all along (_into), no deeper; turning only
+    where that's START_INTO at most, else straight on only, START_DEEP at most."""
     body, edges = fits.body(at.x, at.y, at.yaw), room if edges is None else edges
     deep = _depth(edges, body)
     if deep > START_DEPTH:
@@ -334,6 +337,9 @@ def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Se
     into = 0.0
     if inside is not None and not inside.is_empty and not Footprint(space, fits.corners).fits_pose(at.x, at.y, at.yaw):
         into = _depth(space, body)
+        if into > START_DEEP:
+            return None, f'the body is {into:.2f} m inside an obstacle, further than {START_DEEP} m'
+        inside = union([g for g in polygons(inside) if g.intersects(body)])  # (the ones it's in, no others)
         space = _into(space, inside, into)
     turning = into <= START_INTO
     loose = Footprint(space, fits.corners)
@@ -716,7 +722,8 @@ def _turned_away(start: Sequence[float], passing: Any, fits: Footprint, space: A
     given = 0
     for h in turns:
         check()  # (a planning stopped from outside ends here, progress.stoppable)
-        if angle_diff(h, yaw) > 1e-9 and not passing.fits_turn(x, y, yaw, h):
+        # (all it sweeps over, also where spin_margin 0 has fits_turn check its poses 10 deg apart only)
+        if angle_diff(h, yaw) > 1e-9 and not (passing.fits_turn(x, y, yaw, h) and _sweeps(passing, x, y, yaw, h)):
             continue
         for k in range(int(max_outside / step + 1e-9) + 1):
             q = (x + k * step * math.cos(h), y + k * step * math.sin(h))
@@ -768,6 +775,8 @@ def _getting_off(start: Sequence[float], goal: Sequence[float], drivable: Sequen
         except PlanningError as e:
             if e.word not in ('', 'NO_WAY', 'START_OUTSIDE'):
                 raise
+            continue
+        if rest.start_outside > 0:  # (a stretch unchecked from where it turned away: not the start's)
             continue
         poses = join(out, rest.poses) if rest.poses else out
         spins = [i for i in range(1, len(poses)) if angle_diff(poses[i].yaw, poses[i - 1].yaw) > SPIN]
@@ -1249,7 +1258,9 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
             warnings.append(f'the {what} lies outside of where the body fits, {out:.2f} m straight to it unchecked')
     for what, way in (('start', head_out), ('goal', tail_in)):
         if way:
-            warnings.append(f'the {what} lies closer to an edge than its margin, {path_length(way):.2f} m '
+            where = 'lies with the body in an obstacle' if what == 'start' and stuck else \
+                'lies closer to an edge than its margin'
+            warnings.append(f'the {what} {where}, {path_length(way):.2f} m '
                             f'{"from" if what == "start" else "to"} it where the body was while recording the edges')
     return Transit(poses, path_length(poses), spins, start_out, goal_out, warnings)
 

@@ -1270,3 +1270,41 @@ def test_unchecked_stretches_keep_out_of_temporary_obstacles():
             assert e.word == 'START_OUTSIDE'
             continue
         assert max(seen_depth(cfg, p, strip) for p in t.poses) <= deep + 0.005
+
+
+def test_start_deep_in_an_obstacle():
+    """A start with the body further into an obstacle than where it was while recording it: straight out of there
+    only START_DEEP at most past that, further the mower and the map don't go together; the way out says the body is
+    in an obstacle (Vollanalyse 2, planer04-ros1-os-b F4)."""
+    bed = [(3.0, 2.0), (5.0, 2.0), (5.0, 4.0), (3.0, 4.0)]
+    t = transit((3.12, 3.0, 2.62), (1.0, 5.0, math.pi), obstacles=[bed], max_outside=0.3)
+    assert any('in an obstacle' in w for w in t.warnings) and not any('closer to an edge' in w for w in t.warnings)
+    with pytest.raises(PlanningError, match=r'the start \(3.44, 3.00\): the body is 0.\d\d m inside an obstacle, '
+                                            r'further than 0.3 m') as e:
+        transit((3.44, 3.0, 2.22), (1.0, 5.0, math.pi), obstacles=[bed], max_outside=1.0)
+    assert e.value.word == 'START_OUTSIDE'
+
+
+def test_turned_away_sweeps_clear_of_the_ones_to_pass():
+    """Turning away from a start boxed in by temporary obstacles: all the body sweeps over turning on the spot clear
+    of the ones to pass, also with spin_margin 0 (fits_turn then checks poses 10 deg apart only; Vollanalyse 2,
+    planer04-ros1-os-b F2)."""
+    cfg = PlannerConfig(**dict(TRON, spin_margin=0.0))
+    start = (4.1, 3.0, 0.0)
+    seen, small = circle(5.0, 3.0, 0.45, 12), circle(5.0, 3.0, 0.2, 12)
+    fp = Footprint(Polygon(), cfg.body_outline)
+    for deg in range(122, 142, 4):
+        px, py = start[0] + 0.28 * math.cos(math.radians(deg)), start[1] + 0.28 * math.sin(math.radians(deg))
+        tiny = [(px, py), (px - 0.006, py + 0.004), (px - 0.002, py + 0.008)]
+        if fp.body(*start).intersects(Polygon(tiny)):
+            continue
+        try:
+            t = transit(start, (1.0, 1.0, math.pi), cfg={'spin_margin': 0.0}, obstacles=[], temporary=[seen, tiny],
+                        passing=[small, tiny])
+        except PlanningError:
+            continue
+        yaws = [start[2]] + [p.yaw for p in t.poses if math.hypot(p.x - start[0], p.y - start[1]) < 1e-6]
+        for a, b in zip(yaws, yaws[1:]):
+            turn = normalize_angle(b - a)
+            assert not any(fp.body(start[0], start[1], a + turn * k / 120).intersects(Polygon(tiny))
+                           for k in range(121)), deg
