@@ -391,8 +391,10 @@ def area_job(data: Mapping[str, Any], which: Union[str, int],
     nested_areas (see NESTED_SHARE). navigation: the active navigation areas, the body may reach over the edge into
     one (plan_coverage's reach_over). unmowed: the active mowing areas not to mow (but those to mow around), the body
     may reach over into one as well, the blade stays off it (plan_coverage's unmowed).
-    Other areas with a broken outline are left out, a broken area to plan is a PlanningError. warnings: the active
-    obstacles in the area with fewer than 3 points, left out (plan_coverage tells of those all on one line itself)."""
+    Other areas with a broken outline are left out, a broken area to plan is a PlanningError, and so is a broken
+    one that keeps the mower or the blade off somewhere (an active obstacle, an inactive area, one not to mow).
+    warnings: the active obstacles in the area with fewer than 3 points, left out (plan_coverage tells of those all
+    on one line itself)."""
     found = find_area(data, which)
     area = dict(found, properties=dict(_props(found), **properties)) if properties else found
     try:
@@ -413,11 +415,15 @@ def area_job(data: Mapping[str, Any], which: Union[str, int],
         p = _props(other)
         if other is found:
             continue
+        kind = p.get('type')
         try:
             pts = _points(other.get('outline'))
-        except ValueError:
+        except ValueError as e:
+            # (one that keeps the mower or the blade off somewhere: no plan rather than one across it)
+            if kind == 'obstacle' and p.get('active') is not False or kind in ('mow', 'nav') and \
+                    p.get('active') is False or kind == 'mow' and p.get('mowable') is False:
+                raise PlanningError(f'area {other.get("id")!r}: {e}') from None
             continue
-        kind = p.get('type')
         if len(pts) < 3:
             if kind == 'obstacle' and p.get('active') is not False:
                 short.append(pts)

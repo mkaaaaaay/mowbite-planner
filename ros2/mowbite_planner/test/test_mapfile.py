@@ -92,7 +92,7 @@ def test_area_job():
 
 def test_obstacles_without_an_area_told():
     """An active obstacle in the area with fewer than 3 points is left out and told; not one elsewhere, an inactive
-    one or one unreadable. One with 3 points on one line goes to the planner, which tells it."""
+    one. An unreadable one is a PlanningError. One with 3 points on one line goes to the planner, which tells it."""
     front = MAP['areas'][1]
     for others, told in (([area('dot', 'obstacle', [(3, 4)])],
                           '1 obstacles of the map left out, no area (fewer than 3 points, or all on one line), the '
@@ -102,10 +102,11 @@ def test_obstacles_without_an_area_told():
                           'first at (3.00, 4.00)'),
                          ([area('far', 'obstacle', [(30, 4), (31, 4)])], None),
                          ([area('gone', 'obstacle', [(3, 4), (5, 4)], active=False)], None),
-                         ([area('none', 'obstacle', [])], None),
-                         ([{'id': 'broken', 'properties': {'type': 'obstacle'}, 'outline': 5}], None)):
+                         ([area('none', 'obstacle', [])], None)):
         job = area_job({'areas': [front] + others}, 'front')
         assert job.obstacles == [] and job.warnings == ([told] if told else []), others
+    with pytest.raises(PlanningError, match="area 'broken': the outline is not a list"):
+        area_job({'areas': [front, {'id': 'broken', 'properties': {'type': 'obstacle'}, 'outline': 5}]}, 'front')
     line = [(1, 1), (2, 2), (3, 3)]
     job = area_job({'areas': [front, area('line', 'obstacle', line)]}, 'front')
     assert job.obstacles == [line] and job.warnings == []
@@ -282,9 +283,19 @@ def test_broken_maps():
                     [p, {'x': None, 'y': 1}, p], [[0, 0], [1, math.nan], [1, 1]], [[0, 0], [math.inf, 1], [1, 1]],
                     [[0, 0], [1], [1, 1]], [[0, 0], [True, 1], [1, 1]], [[0, 0], 'ab', [1, 1]],
                     [[0, 0], [10 ** 400, 1], [1, 1]]):
-        for kind in ('obstacle', 'nav', 'mow'):
-            job = area_job({'areas': [good, {'id': 'broken', 'properties': {'type': kind}, 'outline': outline}]}, 0)
-            assert not job.obstacles and not job.drivable and not job.nav
+        unread = outline is None or not isinstance(outline, list) or len(outline) != 2
+        for kind, props in (('obstacle', {}), ('nav', {}), ('mow', {}), ('obstacle', {'active': False}),
+                            ('mow', {'active': False}), ('nav', {'active': False}), ('mow', {'mowable': False}),
+                            ('mow', {'mowable': False, 'mow_around': True}), ('dock', {})):
+            data = {'areas': [good, {'id': 'broken', 'properties': dict(props, type=kind), 'outline': outline}]}
+            # one that keeps the mower or the blade off somewhere and can't be read: no plan rather than one over it
+            if unread and (kind == 'obstacle' and props.get('active') is not False or props.get('active') is False
+                           and kind != 'obstacle' or props.get('mowable') is False):
+                with pytest.raises(PlanningError, match="area 'broken': .*(outline|point)"):
+                    area_job(data, 0)
+                continue
+            job = area_job(data, 0)
+            assert not job.obstacles and not job.drivable and not job.nav and not job.keep_out and not job.unmowed
         broken = {'id': 'broken', 'properties': {'type': 'mow'}, 'outline': outline}
         assert match_area({'areas': [broken, good]}, rect(0, 0, 10, 6)) == 1
         with pytest.raises(PlanningError, match="area 'broken': .*(outline|point)"):
