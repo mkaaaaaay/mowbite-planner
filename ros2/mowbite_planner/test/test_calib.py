@@ -632,3 +632,43 @@ def test_recorder(tmp_path, monkeypatch):
     rec.flush()
     assert not os.path.exists(rec.result) and calibread.read(rec.path, unfinished=True).columns['twist']['t'].size == 0
     assert rec.end('stop', 201.0) is None
+
+
+def test_tilt_needs_stands_to_tell_it_from_the_ground(tmp_path):
+    """A recording too short to tell the IMU's tilt from the ground's (one place stood on in two headings: no stand
+    left over to see the noise by): roll and pitch not ok, saying why (they were 'good' on noise taken as the floor)."""
+    m = calibsim.Mower(0, source='mowbite-os', mode='program', basis=(1000.0, 0.40), ticks=1000.0,
+                       wheel_distance=0.40, antenna=(-0.1, 0.0),
+                       params={'ticks_per_m': 1000.0, 'wheel_distance_m': 0.40, 'antenna_offset_x': -0.1,
+                               'antenna_offset_y': 0.0})
+    m.stand(10)
+    m.line(3.0, 0.2, 0.1)
+    m.stand(5)
+    m.spin(3 * math.pi, 0.3)
+    m.stand(5)
+    m.line(3.0, 0.2, 0.1)
+    path = str(tmp_path / 'short.jsonl.gz')
+    m.recording(path)
+    got = values(evaluate(path))
+    for name in ('imu_roll', 'imu_pitch'):
+        assert not got[name]['ok'] and got[name]['quality'] != 'good'
+
+
+def test_a_broken_recording_is_a_calib_error(tmp_path):
+    """A recording broken in the middle (100 bytes of it overwritten) is no recording: CalibError, whatever the
+    gzip stream makes of it (zlib.error came through), never another exception."""
+    import random
+    path = str(tmp_path / 'good.jsonl.gz')
+    calibsim.program(0).recording(path)
+    data = open(path, 'rb').read()
+    for k in range(60):
+        rng = random.Random(k)
+        at = rng.randrange(20, len(data) - 120)
+        broken = data[:at] + bytes(rng.randrange(256) for _ in range(100)) + data[at + 100:]
+        p = str(tmp_path / 'broken.jsonl.gz')
+        with open(p, 'wb') as f:
+            f.write(broken)
+        try:
+            calibread.read(p)
+        except CalibError:
+            pass

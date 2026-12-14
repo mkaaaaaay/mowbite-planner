@@ -8,6 +8,7 @@ import gzip
 import json
 import math
 import os
+import zlib
 from array import array
 from typing import Dict, List, Optional, Tuple
 
@@ -221,7 +222,7 @@ def read(path: str, unfinished: bool = False) -> Recording:
             except EOFError:
                 cut = True
                 break
-            except OSError as e:
+            except (OSError, zlib.error) as e:
                 raise CalibError('not gzip or broken: %s' % e)
             if not chunk:
                 break

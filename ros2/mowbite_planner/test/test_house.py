@@ -108,6 +108,14 @@ def watch_module():
     return module
 
 
+def test_a_want_nested_too_deep_is_none():
+    """A want nested deeper than json reads (up to MAX_WANT brackets) is none: the watcher goes on listening (the
+    RecursionError ended its MQTT thread, the house followed no code any more)."""
+    watch = watch_module()
+    assert watch.wanted(b'[' * watch.MAX_WANT) is None and watch.wanted(b'{"a": ' * 20000) is None
+    assert watch.wanted(b'{"code": "%s"}' % (b'a' * 40)) == 'a' * 40
+
+
 @pytest.fixture
 def upstream(tmp_path):
     """A repository like the planner's, two commits of its package: [(commit, digest of the package)]."""

@@ -278,9 +278,11 @@ def _gravity(heads: list):
                 rows.append(row)
                 rhs.append(got)
     A, b = np.array(rows), np.array(rhs)
-    x = np.linalg.lstsq(A, b, rcond=None)[0]
     dof = len(b) - A.shape[1]
-    noise = max(math.sqrt(float(((A @ x - b) ** 2).sum()) / dof) if dof > 0 else 0.0, FLOOR['imu_roll'])
+    if dof < 2:  # (no stands left over to see the noise by: the floor would make it look sure)
+        return 'too few stands to tell the tilt from the ground\'s (%d with a heading, %d left over)' % (len(heads), dof)
+    x = np.linalg.lstsq(A, b, rcond=None)[0]
+    noise = max(math.sqrt(float(((A @ x - b) ** 2).sum()) / dof), FLOOR['imu_roll'])
     cov = np.linalg.pinv(A.T @ A) * noise ** 2
     slope = float(np.mean([math.hypot(x[2 + 2 * k], x[3 + 2 * k]) for k in range(len(places))]))
     return float(x[0]), float(x[1]), math.sqrt(max(cov[0, 0], cov[1, 1])), slope

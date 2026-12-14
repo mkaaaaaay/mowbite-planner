@@ -59,7 +59,7 @@ def wanted(payload: bytes) -> Optional[str]:
     """The code a want asks for, None: none (empty, not one)."""
     try:
         want = json.loads(payload) if 0 < len(payload) <= MAX_WANT else None
-    except ValueError:
+    except (ValueError, RecursionError):  # (nested deeper than json reads)
         return None
     code = want.get('code') if isinstance(want, dict) else None
     return code if isinstance(code, str) and re.fullmatch(r'[0-9a-f]{40}', code) else None
