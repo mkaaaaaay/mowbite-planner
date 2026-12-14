@@ -153,8 +153,10 @@ A few worth knowing:
   2: with 0 or 1 about half of the turns are on the spot then.
 - `leftovers_auto`: after every finished mow the planner looks at what it left (like `planner.leftovers`). If the
   passes over that mow 0.3 m² or more, it sends the mower out again once it's idle in the dock. Not in an emergency
-  and, with OpenMower's `rain_mode` on, not in the rain. Once per mow. Not while the MowBite Updater holds the starts
-  (`mowbite/hold` on the mower's own MQTT broker), nor when the planner can't reach that broker.
+  and, with OpenMower's `rain_mode` on, not in the rain. Once per mow. Not after a mow an area was skipped in (skip
+  area in the app or by button); skipping a path sends no event, so that one doesn't count. Not while the MowBite
+  Updater holds the starts (`mowbite/hold` on the mower's own MQTT broker), nor when the planner can't reach that
+  broker.
 - `remote_planning`: plans on a computer in the house where one runs the planner's house service
   (`house/compose.yaml` there: `MOWER_HOST=<the mower's address> docker compose up -d --build`; it fetches the planner
   code the mower runs by itself). The mower builds each plan's geometry itself, checks the plan with its own body and
