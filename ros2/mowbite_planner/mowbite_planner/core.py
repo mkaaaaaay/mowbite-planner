@@ -1252,8 +1252,9 @@ class PlannerCore:
                     raise PlanningError('the settings stored before (%s) don\'t go with the mower: %s' % (
                         ', '.join(sorted(self.left_out)), e))
                 raise
-            self.left_out, self.unreadable = {}, False
             self.write_stored(current.stored)
+            # (the file not readable before: the size in it still not, but where it's stored now, size_unread)
+            self.left_out, self.unreadable = {}, self.unreadable and not set(params) & set(BODY_SETTINGS)
             # (leftovers_auto changes no plan, the rest of stored is in the others)
             changed = current._replace(stored=None, leftovers_auto=None) != \
                 self.current._replace(stored=None, leftovers_auto=None)

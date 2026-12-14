@@ -3259,7 +3259,7 @@ def test_stored_settings_not_readable_said(planner):
     """Stored settings not taken: planner.settings says which (stored_unreadable, '*' for the whole file, kept as it was
     beside it), so does every plan's warnings. Where the body's size may be among them (one of its settings, or the
     whole file) nothing is planned till it's stored again (Master 02.12.): mower_logic and planner.plan told why and
-    how; once settings are stored again, all as ever."""
+    how; once the size is stored again, all as ever."""
     body = {'robot_width': 0.4, 'robot_front': 0.43, 'robot_rear': 0.14}
     for content, lost, refused in (('{"turn_radius": -2, "overlap": 0.2}', ['turn_radius'], False),
                                    ('not json', ['*'], True),
@@ -3281,6 +3281,18 @@ def test_stored_settings_not_readable_said(planner):
         assert 'planner.settings.set' in error[1] and stored_file() in error[1]
         with pytest.raises(rospy.ServiceException, match='size stored before'):
             node.handle(request())
+        # (settings without the size stored, or the size not written: still nothing planned; Vollanalyse 2,
+        # planer03-dienste-b F2)
+        rpc('planner.settings.set', {'turn_radius': 0.3})
+        assert 'size stored before' in rpc('planner.plan', {'area_id': 'a'})[1][1]
+        write = node.write_stored
+
+        def full(stored):
+            raise OSError(28, 'No space left on device')
+        node.write_stored = full
+        rpc('planner.settings.set', body)
+        assert 'size stored before' in rpc('planner.plan', {'area_id': 'a'})[1][1]
+        node.write_stored = write
         assert rpc('planner.settings.set', body)[1] is None
         assert node.rpc_settings()['stored_unreadable'] == []
         check(node.handle(request()))
