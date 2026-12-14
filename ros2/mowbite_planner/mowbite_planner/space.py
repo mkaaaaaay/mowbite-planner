@@ -421,8 +421,8 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
     free = polygonal(union(p for p in polygons(free) if p.area >= half * half))
     if free.is_empty:
         raise PlanningError('the areas to keep out of cover the whole area')
-    edged, kept_off, held = _turned_round([boundary] + list(drivable) + list(reach_over), list(obstacles) + list(keep_out),
-                                      bodies, cfg)
+    edged, kept_off, held = _turned_round([boundary] + list(drivable) + list(reach_over),
+                                          list(obstacles) + list(keep_out), bodies, cfg)
     body_space, footprint = _body_space(edged, kept_off, margin_of, cfg, Blade.of(unmowed_space, cfg), held) \
         if cfg.body else (None, None)
     robot_space = inset(free, centre)
