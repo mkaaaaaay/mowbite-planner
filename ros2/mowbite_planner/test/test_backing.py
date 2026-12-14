@@ -90,7 +90,8 @@ def test_slope_up_forwards_down_backwards():
     assert not report['body_out'] and not any('backwards' in h for h in report['hard'])
     assert len(plan_pieces(up)) == 1
     assert up.config.drive == 'slope' and up.config.body_fit and up.config.spin_margin == 0.05
-    assert up.warnings == ['drive slope: body_fit on and spin_margin 0.05, ' + backing.WHY]
+    assert up.warnings[-1] == 'drive slope: body_fit on and spin_margin 0.05, ' + backing.WHY
+    assert len(up.warnings) == 2 and 'm2 left unmowed' in up.warnings[0]
 
 
 def test_slope_no_leftovers():
@@ -231,6 +232,25 @@ def test_slope_up_is_the_angle(up):
     for settings in ({}, {'angle': 0.3, 'angle_increment': 0.5}):
         with pytest.raises(PlanningError, match='drive slope: angle'):
             plan_coverage(GARDEN, [], CFG.with_overrides(dict(settings, drive='slope')))
+
+
+def test_slope_lanes_that_dont_overlap_refused():
+    """slope where two lanes one after the other don't overlap far enough for the S between them (a tree in the
+    middle): no plan, saying so (it went past a lane's end and said the body sticks out)."""
+    tree = [(3.0 + 0.4 * math.cos(k * math.pi / 6), 2.0 + 0.4 * math.sin(k * math.pi / 6)) for k in range(12)]
+    with pytest.raises(PlanningError, match="drive slope: lanes next to each other don't overlap"):
+        plan_coverage(GARDEN, [tree], PlannerConfig(mower_width=0.18, lane_spacing_max=0.13, robot_width=0.41,
+                                                    robot_front=0.43, robot_rear=0.18, angle=0.0, drive='slope'))
+
+
+def test_slope_says_what_it_leaves():
+    """slope round a bed: the plan's stats are its own (no mop_up, body_fit or turns of the plan it was made from),
+    a warning says how much the lanes up and down leave unmowed."""
+    plan = plan_of('slope', GARDEN, [STUMP])
+    assert not {'mop_up', 'body_fit', 'turns_u_turn', 'ring_ways'} & set(plan.stats)
+    said = [w for w in plan.warnings if w.startswith('drive slope: ') and 'm2 left unmowed' in w]
+    left = float(said[0].split('drive slope: ')[1].split(' m2')[0])
+    assert left == pytest.approx(check_plan(plan)['left_m2'], abs=0.3) and left > 1.0
 
 
 def test_slope_too_small_refused():

@@ -15,7 +15,7 @@ from .config import DRIVE_SPIN_MARGIN, LANE, TURN, CoveragePlan, PlannerConfig, 
 from .geometry import inset
 from .handover import _lengths
 from .mathutil import Pose2D, normalize_angle
-from .sweep import blade_over, body_out, on_recorded, plan_footprint, recorded_footprint
+from .sweep import blade_over, body_out, on_recorded, plan_footprint, recorded_footprint, swept_area
 
 # m along the lane the S takes to get one lane spacing across (longer, flatter, where the body doesn't fit: by
 # SHIFT_MORE up to SHIFT_MAX), m between poses on it
@@ -28,6 +28,11 @@ STEP = 0.05
 # m a lane end comes in each time the body doesn't fit there, at most so many times
 TRIM = 0.05
 TRIMS = 20
+# the stats of the plan slope's lanes come from that aren't its own (its turns, its mop_up, its safety net's)
+NOT_SLOPES = ('mop_up', 'body_fit', 'ring_ways', 'blade_on', 'turns_u_turn', 'turns_bulb', 'turns_detour',
+              'turns_pivot', 'turns_fallback')
+# m2 left unmowed from which slope says so in a warning
+SLOPE_LEFT = 0.1
 # m on from a sharp corner's turn pose (corners) to the pose facing the next leg (FTC: within 1 mm the same place);
 # cos of half the corner below which no heading lies between both ways (about 178 degrees)
 CORNER_STEP = 0.002
@@ -264,6 +269,10 @@ def updown(base: CoveragePlan) -> CoveragePlan:
     straight = fp.spun(base.config.spin_margin) if fp is not None and base.config else fp
     for _ in range(TRIMS + 1):
         built = [tuple(s) for s in spans]
+        # (the S between two lanes runs along both: where they don't overlap that far it'd go past a lane's end)
+        if any(min(a[2], b[2]) - max(a[1], b[1]) < shift for a, b, shift in zip(built, built[1:], shifts[1:])):
+            raise PlanningError("drive slope: lanes next to each other don't overlap far enough for the S between "
+                                "them (an obstacle or a bend of the edge in the way)")
         local = _path(built, shifts, step)
         poses = [Pose2D(*to_map(u, v), normalize_angle(yaw + base.angle))
                  for u, v, yaw, _, _, _ in local]
@@ -297,12 +306,18 @@ def updown(base: CoveragePlan) -> CoveragePlan:
     if out:
         raise PlanningError('drive slope: the body sticks out at %d poses going up and down the lanes' % len(out))
     lanes = [(to_map(u0, v), to_map(u1, v)) for v, u0, u1 in built]
-    stats = dict(base.stats, **_lengths(poses, segments), lanes=len(lanes), drive='slope', backing_m=sum(
-        math.hypot(poses[i + 1].x - poses[i].x, poses[i + 1].y - poses[i].y)
-        for s in segments if s.reverse for i in range(s.start, s.end)))
+    stats = dict({k: v for k, v in base.stats.items() if k not in NOT_SLOPES}, **_lengths(poses, segments),
+                 lanes=len(lanes), drive='slope', backing_m=sum(
+                     math.hypot(poses[i + 1].x - poses[i].x, poses[i + 1].y - poses[i].y)
+                     for s in segments if s.reverse for i in range(s.start, s.end)))
     # (what the planner warns of its own lanes and turns doesn't hold for these)
     got = dataclasses.replace(base, poses=poses, segments=segments, lanes=lanes, perimeter_loops=[], stats=stats,
                               warnings=[], section_starts=[0], origins={})
+    if base.free_space is not None and cfg is not None:
+        left = base.free_space.difference(swept_area(got, cfg.mower_width)).area
+        if left >= SLOPE_LEFT:
+            got = dataclasses.replace(got, warnings=['drive slope: %.2f m2 left unmowed (lanes up and down only: no '
+                                                     'loops, no turns round obstacles)' % left])
     over = blade_over(got)
     if over:
         raise PlanningError('drive slope: the blade reaches over an area not to mow at %d poses going up and down the '
