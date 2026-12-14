@@ -240,6 +240,25 @@ def _segments(local) -> List[SegmentInfo]:
     return segments
 
 
+def _slope_plan(base: CoveragePlan, cfg: Optional[PlannerConfig], poses: List[Pose2D], segments: List[SegmentInfo],
+                lanes: list) -> CoveragePlan:
+    """base with slope's way (poses, segments, lanes): its own stats (not base's turns, mop_up and safety net), a
+    warning of what it leaves unmowed (SLOPE_LEFT m2 on)."""
+    stats = dict({k: v for k, v in base.stats.items() if k not in NOT_SLOPES}, **_lengths(poses, segments),
+                 lanes=len(lanes), drive='slope', backing_m=sum(
+                     math.hypot(poses[i + 1].x - poses[i].x, poses[i + 1].y - poses[i].y)
+                     for s in segments if s.reverse for i in range(s.start, s.end)))
+    # (what the planner warns of its own lanes and turns doesn't hold for these)
+    got = dataclasses.replace(base, poses=poses, segments=segments, lanes=lanes, perimeter_loops=[], stats=stats,
+                              warnings=[], section_starts=[0], origins={})
+    if base.free_space is not None and cfg is not None:
+        left = base.free_space.difference(swept_area(got, cfg.mower_width)).area
+        if left >= SLOPE_LEFT:
+            got = dataclasses.replace(got, warnings=['drive slope: %.2f m2 left unmowed (lanes up and down only: no '
+                                                     'loops, no turns round obstacles)' % left])
+    return got
+
+
 def updown(base: CoveragePlan) -> CoveragePlan:
     """The lanes of base (planned with settings(cfg) for slope) driven up forwards and down backwards instead, the body
     facing up the lane all along, each as long as the centre stays where it may go (robot_space), the blade mows it
@@ -306,18 +325,7 @@ def updown(base: CoveragePlan) -> CoveragePlan:
     if out:
         raise PlanningError('drive slope: the body sticks out at %d poses going up and down the lanes' % len(out))
     lanes = [(to_map(u0, v), to_map(u1, v)) for v, u0, u1 in built]
-    stats = dict({k: v for k, v in base.stats.items() if k not in NOT_SLOPES}, **_lengths(poses, segments),
-                 lanes=len(lanes), drive='slope', backing_m=sum(
-                     math.hypot(poses[i + 1].x - poses[i].x, poses[i + 1].y - poses[i].y)
-                     for s in segments if s.reverse for i in range(s.start, s.end)))
-    # (what the planner warns of its own lanes and turns doesn't hold for these)
-    got = dataclasses.replace(base, poses=poses, segments=segments, lanes=lanes, perimeter_loops=[], stats=stats,
-                              warnings=[], section_starts=[0], origins={})
-    if base.free_space is not None and cfg is not None:
-        left = base.free_space.difference(swept_area(got, cfg.mower_width)).area
-        if left >= SLOPE_LEFT:
-            got = dataclasses.replace(got, warnings=['drive slope: %.2f m2 left unmowed (lanes up and down only: no '
-                                                     'loops, no turns round obstacles)' % left])
+    got = _slope_plan(base, cfg, poses, segments, lanes)
     over = blade_over(got)
     if over:
         raise PlanningError('drive slope: the blade reaches over an area not to mow at %d poses going up and down the '
