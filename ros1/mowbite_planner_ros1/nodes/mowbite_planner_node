@@ -102,7 +102,9 @@ OpenMower RPCs (xbot_monitoring, JSON-RPC over MQTT):
                         what was left, an area they aren't of gets none either (armed for one area: only it). The job
                         that takes them first keeps them (bound to its id, over a restart too) till it ends or another
                         job starts; that job doesn't count as a mow (angle_increment, duration). armed: s it still is
-                        (LEFTOVERS_JOB while it's bound to its job)
+                        (LEFTOVERS_JOB while it's bound to its job). arm false (interface 6): the leftovers armed taken
+                        back at once, nothing planned, gives {areas: {}, armed: 0} (none armed: the same); a job that
+                        holds them already gets none from now on (its next areas no paths), the next job is a whole mow
   planner.simulate      the plan of planner.plan (its params: area_id or outline, settings...) driven by a simulated
                         mower (mowbite_sim.simulate: OpenMower's FTC controller and mower_logic, the drive,
                         xbot_positioning, each a bit off like on a real mower): {model (a preset: realistic, the

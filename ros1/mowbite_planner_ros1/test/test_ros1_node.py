@@ -3128,6 +3128,48 @@ def test_armed_leftovers_bound_to_their_job(planner):
     assert not os.path.exists(os.path.join(again.plans_dir, core.ARMED_FILE))
 
 
+def test_leftovers_taken_back(planner):
+    """planner.leftovers arm false: the leftovers armed taken back at once (nothing planned, no track needed), armed 0;
+    with none armed the same. Where a job holds them already it gets none from now on, the next job a whole plan. An
+    arm true asked for before it arms nothing after it."""
+    send_map(the_map())
+    job = lambda area_id: types.SimpleNamespace(area_id=area_id)  # noqa: E731
+    assert rpc('planner.leftovers', {'arm': False}) == ({'areas': {}, 'armed': 0.0}, None)
+    planner.keep_armed({'until': time.time() + 100.0, 'plans': {'a': 'left'}, 'served': False, 'job': None,
+                        'key': planner.armed_key(planner.map)})
+    assert rpc('planner.leftovers', {'arm': False, 'job_id': 'nope'}) == ({'areas': {}, 'armed': 0.0}, None)
+    assert planner.armed is None and not os.path.exists(os.path.join(planner.plans_dir, core.ARMED_FILE))
+    assert planner.armed_plan(job('a')) == (False, None)
+    # a job holds them: it gets none of them from now on (its areas no paths), the next job's are whole
+    planner.keep_armed({'until': time.time() + 100.0, 'plans': {'a': 'left'}, 'served': False, 'job': None,
+                        'key': planner.armed_key(planner.map)})
+    mower_event(type='STATE', job_id='j1')
+    assert planner.armed_plan(job('a')) == (True, 'left')
+    assert rpc('planner.leftovers', {'arm': False})[0]['armed'] == 0.0
+    assert planner.armed_plan(job('a')) == (True, None) and planner.armed['job'] == 'j1'
+    assert planner.handle(request()).paths == []
+    mower_event(type='STATE', job_id='j2')
+    assert planner.armed is None and planner.armed_plan(job('a')) == (False, None)
+    # arm true asked for before arm false, done after it: not armed
+    real = planner.rpc_plan
+
+    def plan_then_off(*args, **kw):
+        got = real(*args, **kw)
+        planner.leftovers_off()
+        return got
+
+    rpc('planner.settings.set', {'robot_width': 0.4, 'robot_front': 0.43, 'robot_rear': 0.14, 'edges': 'recorded'})
+    folder = os.path.join(os.environ['ROS_HOME'], 'position_history')
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, '1791377699_part.jsonl'), 'w') as f:
+        f.write(json.dumps({'type': 'new_segment', 'attributes': {'blades': True}, 'points': []}) + '\n')
+        f.write(json.dumps({'type': 'append_points', 'points': [[x * 0.5, 4.0] for x in range(40)]}) + '\n')
+    planner.rpc_plan = plan_then_off
+    result, error = rpc('planner.leftovers', {'job_id': 'part', 'arm': True, 'area_id': 'a'})
+    assert result is None and 'taken back meanwhile' in error[1] and planner.armed is None
+    del planner.rpc_plan
+
+
 def test_job_complete_once_a_job(planner, monkeypatch):
     """leftovers_auto: a JOB_COMPLETE sends the mower out for the leftovers only where it got a plan since the one
     before, and once for a job: one again of the same job changes nothing at all, nor does one of no job."""

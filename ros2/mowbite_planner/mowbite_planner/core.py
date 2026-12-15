@@ -666,6 +666,7 @@ class PlannerCore:
         # 'sent': leftovers_auto sent the mower out for them (that job's even where they're gone: it gets none),
         # 'key': the map and settings they're of (armed_key)}, kept over a restart
         self.armed = self.read_armed()
+        self.disarmed = 0  # (planner.leftovers arm false so far: an arm true asked for before doesn't arm after it)
         # the job (its id, '' none known) mower_logic was refused a plan in (no map): its JOB_COMPLETE isn't a mow
         self.refused_job = None
         # the job of the last event ('' none), see track_written
@@ -681,8 +682,8 @@ class PlannerCore:
                         'planner.plan': self.rpc_plan_asked,
                         'planner.drive': lambda params: self.worker.run(ASKED, self.rpc_drive, params, job='drive',
                                                                         rid=asked_id()),
-                        'planner.leftovers': lambda params: self.worker.run(ASKED, self.rpc_leftovers, params,
-                                                                            job='leftovers', rid=asked_id()),
+                        'planner.leftovers': lambda params: self.leftovers_off() if params.get('arm') is False
+                        else self.worker.run(ASKED, self.rpc_leftovers, params, job='leftovers', rid=asked_id()),
                         'planner.angle.reset': self.rpc_angle_reset, 'planner.log': self.rpc_log}
 
     # what the adapter gives it (see the top)
@@ -1415,7 +1416,7 @@ class PlannerCore:
             data = self.map
         ids = [params['area_id']] if params.get('area_id') is not None else [
             a['id'] for a in active_areas(data) if _props(a).get('mowable') is not False]
-        out, plans = {}, {}
+        out, plans, disarmed = {}, {}, self.disarmed
         for i in ids:
             keep = []
             try:
@@ -1455,6 +1456,8 @@ class PlannerCore:
         if params.get('arm'):
             with self.set_lock, self.lock:
                 same = self.current is current and self.map == data
+                if same and self.disarmed != disarmed:  # (arm false came meanwhile: it holds)
+                    raise PlanningError('taken back meanwhile (arm false): not armed')
                 if same:
                     self.keep_armed(self.lasting({'plans': plans, 'served': False, 'job': None,
                                                   'key': self.armed_key(data)}, LEFTOVERS_ARMED))
@@ -1466,6 +1469,19 @@ class PlannerCore:
         armed = self.armed
         return {'file': os.path.basename(path), 'files': [os.path.basename(f) for f in files], 'areas': out,
                 'armed': 0.0 if not armed else round(self.armed_left(armed), 1)}
+
+    def leftovers_off(self):
+        """planner.leftovers arm false: the leftovers armed taken back, nothing planned (not in the worker: at once).
+        Where a job holds them already (served, or leftovers_auto sent the mower out) that job gets none of them from
+        now on (its next areas no paths: it ends), the next job is a whole mow; armed 0 either way."""
+        with self.set_lock, self.lock:
+            self.disarmed += 1
+            armed = self.armed
+            held = armed is not None and (armed['served'] or armed.get('sent')) and self.armed_left(armed) > 0.0
+            self.keep_armed(dict(armed, plans={}) if held else None)
+        self.loginfo('MowBite Planner: the leftovers armed taken back%s', ' (their job gets none of them from now on)'
+                     if held else '' if armed is not None else ' (none were)')
+        return {'areas': {}, 'armed': 0.0}
 
     def rpc_drive(self, params):
         if not params and self.drive is not None:
