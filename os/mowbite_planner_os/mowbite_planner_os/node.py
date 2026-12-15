@@ -41,8 +41,9 @@ robot, the node mowbite_planner (executable mowbite_planner_os_node).
     request's own don't count; a new version: plans with the values before not taken (they're in the plans' keys), the
     areas planned ahead again. None yet, or ones the settings don't go with: nothing planned (planner.plan,
     ~/plan_coverage, ~/plan_transit say why), never without the body.
-  - not here: the slic3r planner, leftovers_auto (MowBite OS' schedule starts the mower), the house computer.
-    planner.settings says why.
+  - not here: the slic3r planner, leftovers_auto (MowBite OS' schedule starts the mower), the house computer,
+    blade_over_navigation (always off: the blade stays off the navigation areas whatever the node's parameter, the
+    stored settings, an area's and a request's own say). planner.settings says why.
   - back_up_with_plan (false): the robot backs up where a plan's poses face against the way (MowBite OS from M8):
     back_out planned (on by default); false: ignored (planner.settings says why, the plans say nothing where it isn't
     set; dead ends as starts.reached_starts has them). drive slope and reverse stay forwards either way
@@ -198,7 +199,8 @@ class OsNode(base.MowbitePlannerNode):
               'body_fit': 'MowBite OS: always on, the body never sticks out (G6)',
               'robot_front_width': 'MowBite OS: the body is robot.geometry\'s (its robot_outline for another shape)',
               'robot_rear_width': 'MowBite OS: the body is robot.geometry\'s (its robot_outline for another shape)',
-              'skip_outline_loops': 'MowBite OS: always off', 'skip_obstacle_loops': 'MowBite OS: always off'}
+              'skip_outline_loops': 'MowBite OS: always off', 'skip_obstacle_loops': 'MowBite OS: always off',
+              'blade_over_navigation': 'MowBite OS: always off, the blade stays off the navigation areas'}
     given_by = {n: FROM_GEOMETRY for n in GEOMETRY_KEYS}
     background = base.MowbitePlannerNode.background + ('planner.calib.evaluate',)
     answers_unknown = False

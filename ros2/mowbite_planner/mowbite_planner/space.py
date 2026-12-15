@@ -377,7 +377,7 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
     edge too narrow for the body closed (see _edge_gaps). unmowed (of reach_over): the blade keeps off them (the first
     loop half the mower width off their lines, the Footprint checks it with the body: footprint.Blade), nothing goes
     over them on the way; off the rest of reach_over outside the area too (navigation areas, mkay 14.12.: the body may
-    reach over them, the blade not). bodies: see _body_space."""
+    reach over them, the blade not), unless blade_over_navigation. bodies: see _body_space."""
     half = 0.5 * cfg.mower_width
     # the blade's first loop, the mower's centre is `off` further in (blade_offset, the loops go round with the
     # blade on their outer side)
@@ -417,7 +417,8 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
     # the blade off the areas not to mow next to this one and the navigation areas outside it: the first loop half the
     # mower width off their lines
     unmowed_space = union(clean_polygon(u) for u in unmowed)
-    blade_off = union([unmowed_space] + [clean_polygon(r).difference(area) for r in reach_over])
+    blade_off = union([unmowed_space] + [clean_polygon(r).difference(area) for r in reach_over
+                                       if not cfg.blade_over_navigation])
     if not blade_off.is_empty:
         free = polygonal(free.difference(blade_off.buffer(max(0.0, half - first), QUAD_SEGS)))
     # slivers smaller than the blade (where a noisy outline crosses itself) aren't parts of their own

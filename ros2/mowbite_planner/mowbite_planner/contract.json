@@ -152,6 +152,9 @@
       "type": "number",
       "unit": "m"
     },
+    "blade_over_navigation": {
+      "type": "boolean"
+    },
     "body_fit": {
       "type": "boolean"
     },

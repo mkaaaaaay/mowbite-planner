@@ -1219,6 +1219,32 @@ def test_body_from_robot_geometry(make, planned, tmp_path):
 
 
 @fake_only
+def test_blade_stays_off_the_navigation_areas(make, planned, tmp_path):
+    """blade_over_navigation isn't MowBite OS' to set (Master 15.12., till it's checked against its hazards): off
+    whatever the node's parameter, the stored settings, planner.settings.set, an area's own and a request's override
+    say; planner.settings says why."""
+    file = tmp_path / 'data' / 'planner' / 'mowbite_planner_settings.json'
+    file.parent.mkdir(parents=True)
+    file.write_text(json.dumps({'blade_over_navigation': True, 'turn_radius': 0.3}))
+    node = make(blade_over_navigation=True)
+    base = node.core.current.base
+    assert base.blade_over_navigation is False and base.turn_radius == 0.3
+    entry = rpc(node, 'planner.settings')[0]['settings']['blade_over_navigation']
+    assert (entry['value'], entry['settable'], entry['stored']) == (False, False, False)
+    assert entry['ignored'] == 'MowBite OS: always off, the blade stays off the navigation areas'
+    why = 'not settable here: blade_over_navigation (%s)' % entry['ignored']
+    assert rpc(node, 'planner.settings.set', {'blade_over_navigation': True}, 'r2')[1] == (-32602, why)
+    send_map(node, the_map(planner={'blade_over_navigation': True}))
+    assert rpc(node, 'planner.area.set', {'area_id': 'a', 'settings': {'blade_over_navigation': True}}, 'r3')[1] == (
+        -32602, 'not settings an area can have: blade_over_navigation')
+    assert plan_area(node).success and planned.config().blade_over_navigation is False
+    asked = plan_area(node, overrides=[override('blade_over_navigation', True)])
+    assert asked.success and planned.config().blade_over_navigation is False
+    assert 'overrides left out, the planner.* settings count: blade_over_navigation' in asked.message
+    assert node.core.current.base.blade_over_navigation is False
+
+
+@fake_only
 def test_stored_before_the_geometry(make, tmp_path):
     """Settings stored that go with the mower's own blade but not yet with the node's mower_width (robot.geometry
     comes after the start): kept, taken once it's there; a change before that takes them as well."""

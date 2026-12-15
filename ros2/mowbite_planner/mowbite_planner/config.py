@@ -355,6 +355,10 @@ class PlannerConfig:
     # base_link between the drive wheels; negative: behind it). The lanes start and end that much earlier, so the
     # blade mows them where they are
     blade_ahead: float = 0.0
+    # the blade may reach over the navigation areas next to the area (plan_coverage's reach_over) as far as the turns,
+    # the ways round and mop_up go out there (body_tolerance past the first loop, blade_ahead further). False (mkay
+    # 14.12.): the body may reach over them, the blade not, as by the areas not to mow (off those it keeps either way)
+    blade_over_navigation: bool = False
     # the outermost loop along the outline drives the line the area was recorded on: the mower's centre on that line,
     # the way it was recorded (the way its points go, whatever perimeter_direction says), recorded_loop_margin m inside
     # it (0: on the line). In place of the outermost loop, not on top (perimeter_passes counts it): the loops after it
@@ -677,7 +681,7 @@ class PlannerConfig:
             raise PlanningError(f'turn_types must be some of {", ".join(TURN_TYPES)}, got {self.turn_types!r}')
         for name in ('turn_radius_auto', 'split_zones', 'skip_outline_loops', 'skip_obstacle_loops', 'skip_lanes', 'nested_areas',
                      'turn_on_spot', 'headland_turns', 'body_fit', 'mop_up', 'lane_overlap_limit', 'back_out',
-                     'recorded_loop'):
+                     'recorded_loop', 'blade_over_navigation'):
             if not isinstance(getattr(self, name), bool):
                 raise PlanningError(f'{name} must be true or false, got {getattr(self, name)!r}')
 

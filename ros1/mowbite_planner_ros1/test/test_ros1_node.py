@@ -1013,6 +1013,7 @@ def test_rpc_settings_angle(planner):
     ({'headland_corners': 'round'}, 'headland_corners must be one of rounded, sharp'),
     ({'robot_outline': [[1.0, 0.2], [0.5, 0.2], [0.5, -0.2]]}, 'robot_outline must be'),
     ({'body_fit': 1}, 'body_fit must be true or false'),
+    ({'blade_over_navigation': 'on'}, 'blade_over_navigation must be true or false'),
     ({'allow_reverse': True, 'skip_obstacle_loops': True}, 'not settable here: skip_obstacle_loops'),
     ({'nope': 1}, 'unknown planner settings: nope'),
     ({'planner': 'fast'}, 'planner must be one of mowbite, slic3r'),

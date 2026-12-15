@@ -96,6 +96,10 @@
     # the blade's centre this far ahead of the mower's centre (OpenMower's base_link between the drive wheels),
     # negative: behind it. The lanes start and end that much earlier
     blade_ahead: 0.0
+    # true: the running blade may reach up to about 4 cm (further the further ahead it sits, blade_ahead) over the
+    # navigation areas next to the area where the mower turns, goes round something or mows what was left. false:
+    # the body may reach over them, the blade not
+    blade_over_navigation: false
     # a row split by an obstacle with at most bend_max_gap between its pieces becomes one lane bending around it,
     # at most bend_max_offset off its line (0.0: split, a cell on either side)
     bend_max_gap: 0.0

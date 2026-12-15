@@ -1289,6 +1289,37 @@ def test_blade_keeps_off_navigation_areas(ahead, order, radius):
     assert any(fp.body(p.x, p.y, p.yaw).intersection(Polygon(path)).area > 0.01 for p in plan.poses)
 
 
+@pytest.mark.parametrize('ahead, order, radius', [(0.0, 'skip', 0.4), (0.17, 'snake', 0.25)])
+def test_blade_over_navigation(ahead, order, radius):
+    """blade_over_navigation: the blade may reach over a navigation area next to the lawn as far as the turns, the
+    ways round and mop_up go out (body_tolerance past the first loop, the blade ahead of the centre further), the plan
+    has nothing the blade keeps off then; off by default, true or false only."""
+    lawn = [(0, 0), (6, 0), (6, 1.7), (1, 1.7), (1, 2.3), (6, 2.3), (6, 4), (0, 4)]
+    path = [(1, 1.7), (7, 1.7), (7, 2.3), (1, 2.3)]
+    base = dict(NX60I, mower_width=0.18, lane_spacing_max=0.15, blade_ahead=ahead, angle=0.0, lane_order=order,
+                turn_radius=radius)
+    assert PlannerConfig().blade_over_navigation is False
+    off = plan_coverage(lawn, [], PlannerConfig(**base), start=(0.5, 0.5, 0.0), end=(0.5, 0.5), reach_over=[path])
+    cfg = PlannerConfig(**dict(base, blade_over_navigation=True))
+    plan = plan_coverage(lawn, [], cfg, start=(0.5, 0.5, 0.0), end=(0.5, 0.5), reach_over=[path])
+    got = check_plan(plan)
+    assert got['body_out'] == [] and got['blade_over'] == [] and plan.unmowed is None and off.unmowed is not None
+    blade = footprint.Blade(Polygon(path).difference(Polygon(lawn)), 0.5 * cfg.mower_width, ahead, 0.0)
+    deepest = max(blade.depth(p.x, p.y, p.yaw)[0] for p in plan.poses)
+    assert 0.0 < deepest <= cfg.body_tolerance + abs(ahead) + 1e-6
+    with pytest.raises(PlanningError, match='blade_over_navigation must be true or false'):
+        PlannerConfig(blade_over_navigation=1).validate()
+
+
+def test_blade_over_navigation_not_over_unmowed():
+    """blade_over_navigation is the navigation areas' only: off an area not to mow the blade keeps as ever."""
+    lawn, around = rect(0, 0, 10, 6), [(10, 0), (14, 0), (14, 6), (10, 6)]
+    cfg = PlannerConfig(**dict(NX60I, mower_width=0.18, lane_spacing_max=0.15, angle=0.0, blade_over_navigation=True))
+    plan = plan_coverage(lawn, [], cfg, start=(1, 1, 0.0), end=(1, 1), unmowed=[around])
+    assert check_plan(plan)['blade_over'] == [] and plan.unmowed is not None
+    assert swept_area(plan, cfg.mower_width).intersection(Polygon(around)).area < 2e-3
+
+
 def test_blade_on_drives_keep_off_unmowed():
     """A drive goes with the blade on (handover._blade_on, _ring_ways) only where the blade keeps off the areas not to
     mow: facing one by its line the blade 17 cm ahead reaches over, along it not, turning on the spot towards it."""
