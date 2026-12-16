@@ -165,10 +165,11 @@ A few worth knowing:
   plans itself where the house computer isn't there, runs other code, is too slow or sends a plan that doesn't pass.
   `planner.settings` says `ignored` with why while there's none to plan on.
 - `drive` (for all areas, or an area's own with `planner.area.set`): `forward`; `slope`: lanes only, up forwards, an S
-  backing down to the next lane, down it backwards (no turning on a slope); `reverse`: the whole plan backwards. Only
-  where OpenMower's FTC has `back_up_with_plan` on (open_mower_ros PR #371) and the body is set, else forwards with a
-  warning. Backing up the mower feels nothing behind it: `slope` and `reverse` always plan with `body_fit` on and
-  `spin_margin` 0.05 m at least, whatever is set.
+  backing down to the next lane, down it backwards (no turning on a slope); `reverse`: the whole plan backwards;
+  `strip`: a narrow area with no room to turn, tracks along it driven in forwards and backed out with the blade off.
+  Only where OpenMower's FTC has `back_up_with_plan` on (open_mower_ros PR #371) and the body is set, else forwards with
+  a warning (`strip` refused: no plan). Backing up the mower feels nothing behind it: these always plan with `body_fit`
+  on and `spin_margin` 0.05 m at least, whatever is set.
 - Body: `robot_width`, `robot_front`, `robot_rear` (m from the middle of the drive wheels) or `robot_outline`
   (`[[x, y], ...]`, x ahead, y left). Without them (or with only a part) the body isn't checked: every plan warns of
   it, in its `warnings` and the log. Blade: `blade_ahead`, `blade_offset`.

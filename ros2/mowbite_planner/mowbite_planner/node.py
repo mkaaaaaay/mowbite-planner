@@ -262,6 +262,7 @@ PARAMETERS = {
     'workers': (0, 'with rpc or use_map: processes of their own that plan (the areas planned ahead at once too), 0: '
                 'all in this one', lambda v: v >= 0, 'must be >= 0'),
     'preview': (False, PLAN_COVERAGE_OVERRIDES['preview'], None, ''),
+    'mow_reverse': (False, PLAN_COVERAGE_OVERRIDES['mow_reverse'], None, ''),
 }
 RANGES = {
     'mower_width': (0.01, 5.0),
@@ -528,6 +529,9 @@ class NodeCore(PlannerCore):
     def back_out_ignored(self):
         return self.node.back_out_ignored()
 
+    def strip_refused(self):
+        return self.node.strip_refused()
+
     def recorded_loop_ignored(self, recorded):
         return self.node.recorded_loop_ignored(recorded)
 
@@ -769,6 +773,9 @@ class MowbitePlannerNode(Node):
     def back_out_ignored(self) -> str:
         return self.drive_ignored()
 
+    def strip_refused(self) -> str:
+        return self.drive_ignored()
+
     def recorded_loop_ignored(self, recorded: bool) -> str:
         """PlannerCore's recorded_loop_ignored, and for a plan without the map."""
         return ''
@@ -805,6 +812,7 @@ class MowbitePlannerNode(Node):
         Raises ValueError for an unknown name, a wrong type or a bad value."""
         values = {name: self._param(name) for name in PARAMETERS}
         values['preview'] = False  # (a request's only: set on the node every plan would be one never driven)
+        values['mow_reverse'] = False  # (a request's only: no setting)
         for msg in overrides:
             p = Parameter.from_parameter_msg(msg)
             if p.name not in PARAMETERS:
@@ -838,7 +846,7 @@ class MowbitePlannerNode(Node):
                    robot_outline=tuple(pairs(values['robot_outline'])) if values['robot_outline'] else None,
                    turn_types=tuple(values['turn_types']))
         cfg.update(overrides)
-        return PlannerConfig(**cfg)
+        return PlannerConfig(**cfg, mow_reverse=bool(values['mow_reverse']) and not values['preview'])
 
     # services
 
@@ -1009,7 +1017,9 @@ class MowbitePlannerNode(Node):
         if 'angle_offset_deg' in given:
             asked['angle_offset'] = cfg.angle_offset + math.radians(values['angle_offset_deg'])
         angle = self.core.angle
-        return cfg.with_overrides(dict(asked, angle_steps=angle['steps'], finished_mows=angle['finished']))
+        cfg = cfg.with_overrides(dict(asked, angle_steps=angle['steps'], finished_mows=angle['finished']))
+        # (the request's own, never a preview's: no setting)
+        return dataclasses.replace(cfg, mow_reverse=bool(values['mow_reverse']) and not values['preview'])
 
     def left_out(self, request, plan: CoveragePlan) -> List[str]:
         """What of a ~/plan_coverage request with the map doesn't count (see the top), as warnings."""

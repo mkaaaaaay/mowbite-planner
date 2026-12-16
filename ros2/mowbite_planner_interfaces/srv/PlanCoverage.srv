@@ -71,5 +71,5 @@ string fingerprint
 uint32[] segment_start
 uint32[] segment_end
 uint8[] segment_type
-# driven backwards (the middle leg of a K-turn)
+# driven backwards (drive slope, reverse and strip, back_out)
 bool[] segment_reverse

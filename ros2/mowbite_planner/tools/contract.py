@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """The planner's contract.json (in the package, mowbite_planner/contract.json, and installed to share/mowbite_planner
 from there), made from the code: what a robot and its apps may rely on. interface (only with os/, MowBite OS' update
-reads it) counts up with every change of the services the OS builds (the .srv beside this package and os/'s,
-comments not counted) or of the words their code says (service_codes), by hand where a method or a service's
-answer changes in a way an app must know of before it asks (6: planner.leftovers arm false); requires: the least Python and packages it
-runs with; map_fields: the properties of a map's areas it reads that a robot or app writes (mapfile.MAP_FIELDS);
-plan_coverage_overrides: what the switches a ~/plan_coverage request sets in its overrides beyond the planner's
-settings do (core.PLAN_COVERAGE_OVERRIDES; not counted in interface: a planner without one says BAD_REQUEST).
+reads it) counts up with every change of the services the OS builds (the .srv beside this package and os/'s, comments
+not counted) or of the words their code says (service_codes), by hand where a method or a service's answer changes in a
+way an app must know of before it asks (6: planner.leftovers arm false; 7: drive strip, the override mow_reverse);
+requires: the least Python and packages it runs with; map_fields: the properties of a map's areas it reads that a robot
+or app writes (mapfile.MAP_FIELDS); plan_coverage_overrides: what the switches a ~/plan_coverage request sets in its
+overrides beyond the planner's settings do (core.PLAN_COVERAGE_OVERRIDES; not counted in interface: a planner without
+one says BAD_REQUEST).
 
   contract.py           the contract as the code has it now
   contract.py --write   into contract.json, interface one up where the services changed

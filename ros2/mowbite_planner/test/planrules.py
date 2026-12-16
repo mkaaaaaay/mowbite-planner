@@ -70,8 +70,9 @@ def check_invariants(plan, cfg, obstacles=(), arc_tol=6 * DEG):
             assert angle_diff(travel, a.yaw) < math.pi / 2 and angle_diff(before, a.yaw) < math.pi / 2, i
             continue
         assert angle_diff(travel, a.yaw) <= arc_tol, f'pose {i} {a} faces {a.yaw}, drives {travel}'
-    # straight lanes keep exactly one heading, along one of the sets of lanes (concentric rings bend)
-    for s in segs:
+    # straight lanes keep exactly one heading, along one of the sets of lanes (concentric rings bend, a strip's tracks
+    # go along it)
+    for s in segs if plan.config.drive != 'strip' else ():
         if s.kind == LANE and s.maneuver not in ('ring', 'bend', 'mop_up', 'leftover', 'back_out'):
             yaws = {poses[i].yaw for i in range(s.start, s.end)}
             assert len(yaws) == 1

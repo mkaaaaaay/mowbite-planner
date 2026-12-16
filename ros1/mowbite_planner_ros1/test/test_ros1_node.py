@@ -1975,7 +1975,8 @@ def test_drive(planner, stub_planner):
     send_map(the_map({'drive': 'reverse'}))
     result, _ = rpc('planner.settings')
     drive = result['settings']['drive']
-    assert drive['choices'] == ['forward', 'slope', 'reverse'] and drive['value'] == 'forward' and drive['settable']
+    assert drive['choices'] == ['forward', 'slope', 'reverse', 'strip'] and drive['value'] == 'forward'
+    assert drive['settable']
     assert drive['ignored'] == node_module.NO_BACKING
     plan, error = rpc('planner.plan', {'area_id': 'a'})
     assert error is None and stub_planner.config().drive == 'forward'
@@ -2005,6 +2006,28 @@ def test_drive(planner, stub_planner):
     rpc('planner.settings.set', {'planner': 'slic3r'})
     result, _ = rpc('planner.settings')
     assert result['settings']['drive']['ignored'] == node_module.NO_BACKING_SLIC3R
+
+
+def test_drive_strip(planner, stub_planner):
+    """drive strip refused where OpenMower's FTC doesn't back up or the body isn't set: no plan, never forwards instead,
+    planner.settings says why as drive's refused; with both planned so. mow_reverse no setting."""
+    send_map(the_map({'drive': 'strip'}))
+    result, _ = rpc('planner.settings')
+    assert result['settings']['drive']['refused'] == {'strip': node_module.NO_BACKING}
+    plan, error = rpc('planner.plan', {'area_id': 'a'})
+    assert plan is None and 'drive strip: ' + node_module.NO_BACKING in error[1]
+    rospy.params['/move_base_flex/FTCPlanner/back_up_with_plan'] = True
+    result, _ = rpc('planner.settings')
+    assert 'no body set' in result['settings']['drive']['refused']['strip']
+    assert rpc('planner.plan', {'area_id': 'a'})[1] is not None
+    rpc('planner.settings.set', {'robot_width': 0.4, 'robot_front': 0.43, 'robot_rear': 0.14})
+    result, _ = rpc('planner.settings')
+    assert 'refused' not in result['settings']['drive']
+    plan, error = rpc('planner.plan', {'area_id': 'a'})
+    assert error is None and stub_planner.config().drive == 'strip' and stub_planner.config().mow_reverse is False
+    assert rpc('planner.settings.set', {'mow_reverse': True})[1] is not None
+    send_map(the_map({'drive': 'strip', 'mow_reverse': True}))
+    assert rpc('planner.plan', {'area_id': 'a'})[1] is not None
 
 
 def test_back_out(planner, stub_planner):

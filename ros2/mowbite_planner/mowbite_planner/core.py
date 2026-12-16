@@ -63,7 +63,7 @@ from concurrent.futures import Future
 from shapely.geometry import Point as Spot
 
 import mowbite_planner
-from . import backing
+from . import backing, strip
 from . import config as limits
 from .config import IGNORED, NothingLeft, PlannerConfig, PlanningError
 from .footprint import Footprint
@@ -203,7 +203,12 @@ PLAN_COVERAGE_OVERRIDES = {
     'preview': 'boolean, false by default. preview only for plans that are never driven: with use_map an outline of no '
                'area of the map is planned too (the planner.* settings, the request\'s obstacles and drivable areas, no '
                'dock), the plan isn\'t kept for the job (no pin) and armed leftovers don\'t count; planned whatever '
-               'the map\'s state (none yet, empty, not fitting the GNSS datum)'}
+               'the map\'s state (none yet, empty, not fitting the GNSS datum)',
+    'mow_reverse': 'boolean, false by default. drive strip (an area\'s planner property drive): every second track '
+                   'mowed backing up (a flat S backwards onto it at the far end, SEGMENT_LANE with segment_reverse); '
+                   'false: each track mowed forwards and backed out with the blade off (SEGMENT_TRANSIT with '
+                   'segment_reverse). No setting (the stored settings and an area\'s own refuse it), never with '
+                   'preview, the plans planned ahead never'}
 # how long the last planning of each area took, kept over a restart (mowbite_planner_took.json next to the settings
 # file): the latest TOOK_AREAS areas
 TOOK_FILE = 'mowbite_planner_took.json'
@@ -776,6 +781,11 @@ class PlannerCore:
         """Why back_out is off here ('' where it isn't): where the robot doesn't back up, as for drive."""
         return self.drive_ignored()
 
+    def strip_refused(self):
+        """Why an area with drive strip gets no plan here ('' where it does): where the robot doesn't back up, as for
+        drive slope and reverse (but refused, not forwards)."""
+        return self.drive_ignored()
+
     def recorded_loop_ignored(self, recorded):
         """Why recorded_loop is off here for an area ('' where it isn't; recorded: whether the map has the body it was
         recorded with, recorded_body). Here for none: an area without is taken as recorded with this mower."""
@@ -1045,7 +1055,11 @@ class PlannerCore:
                     entry['ignored'] = why
                 else:
                     entry['forces'] = {'body_fit': True, 'spin_margin': limits.DRIVE_SPIN_MARGIN}
-                    entry['forces_why'] = ('slope and reverse: ' if name == 'drive' else 'back_out: ') + backing.WHY
+                    entry['forces_why'] = ('slope, reverse and strip: ' if name == 'drive' else 'back_out: ') + \
+                        backing.WHY
+                refused = self.strip_refused() or strip.refused(current.base) if name == 'drive' else ''
+                if refused:  # (the value can be set, its areas get no plan here)
+                    entry['refused'] = {'strip': refused}
             if name == 'recorded_loop':  # (what else is set keeps it from doing anything)
                 why = dataclasses.replace(current.base, recorded_loop=True).recorded_off
                 if why:
@@ -1111,6 +1125,8 @@ class PlannerCore:
         here, else None."""
         if backing.unavailable(cfg):
             return None
+        if cfg.drive == 'strip':
+            return (strip.used(cfg), 'drive strip') if not self.strip_refused() else None
         if cfg.drive != 'forward' and not self.drive_ignored():
             return backing.settings(cfg), 'drive ' + cfg.drive
         if cfg.back_out and not self.back_out_ignored():
@@ -1734,7 +1750,11 @@ class PlannerCore:
         lost = self.stored_unreadable()
         lost = ['stored settings not readable, planned without them: %s' % ', '.join(
             'all (the file)' if n == '*' else n for n in lost)] if lost else []
-        drive = self.drive_ignored() if cfg.drive != 'forward' else ''
+        if cfg.drive == 'strip':  # (refused here: never forwards instead, MowBite OS' contract)
+            why = self.strip_refused() or strip.refused(cfg)
+            if why:
+                raise PlanningError('drive strip: ' + why)
+        drive = self.drive_ignored() if cfg.drive not in ('forward', 'strip') else ''
         out = self.back_out_ignored() if cfg.back_out else ''
         quiet = out and 'back_out' not in self.current.stored  # (the default where the robot doesn't back up: no word)
         loop = self.recorded_loop_ignored(body_known(bodies, boundary)) if cfg.recorded_loop else ''

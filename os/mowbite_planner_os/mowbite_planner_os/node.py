@@ -48,6 +48,12 @@ robot, the node mowbite_planner (executable mowbite_planner_os_node).
     back_out planned (on by default); false: ignored (planner.settings says why, the plans say nothing where it isn't
     set; dead ends as starts.reached_starts has them). drive slope and reverse stay forwards either way
     (their own step: the sections are got to on the plan as driven forwards).
+  - drive_strip (false, read at the start; interface 7): an area with drive strip (its planner property) planned as
+    mowbite_planner's strip.py has it, whatever back_up_with_plan says: tracks along it, each mowed forwards and backed
+    out with the blade off (SEGMENT_TRANSIT, segment_reverse), backing up ending inside the area; arrives says which end
+    it gets to. False: refused, NO_PLAN, the message "area <id>: drive strip: ..." (no word of its own);
+    planner.settings says it as drive's refused. The request's override mow_reverse (contract.json
+    plan_coverage_overrides): every second track mowed backing up; plans ahead and previews never.
   - ~/plan_transit (mowbite_planner_os_interfaces/PlanTransit, transit_route.py): a drive from one pose to another
     through the drivable areas, with the planner.* settings and the strictest margins (edge, obstacle, spin, body
     tolerance) and edges of the map's areas it may go through, each with its own settings over them (a drivable area
@@ -214,6 +220,7 @@ class OsNode(base.MowbitePlannerNode):
         self.map_count = 0
         self._calib_root = None
         self._backs_up = None
+        self._strips = None
         self._drawn_edge = None
         # robot.geometry's latest (version, {setting: value}), why nothing is planned with it ('' where it is)
         self.geometry = None
@@ -223,6 +230,7 @@ class OsNode(base.MowbitePlannerNode):
         super().__init__(node_name, **kwargs)
         self.calib_root()  # (declared with the methods where the core is)
         self.backs_up()
+        self.strips()
         self.drawn_edge_default()
         self.search_limit()
         # ~/plan_transit's thread (see the top)
@@ -286,6 +294,13 @@ class OsNode(base.MowbitePlannerNode):
                 description='the robot backs up where a plan\'s poses face against the way (MowBite OS from M8): '
                             'back_out planned; false: not (drive slope and reverse stay forwards either way)')).value)
         return self._backs_up
+
+    def strips(self) -> bool:
+        if self._strips is None:
+            self._strips = bool(self.declare_parameter('drive_strip', False, ParameterDescriptor(
+                read_only=True, description='areas with drive strip planned (tracks along a narrow area driven in '
+                                            'forwards and out backwards); false: refused, NO_PLAN with why')).value)
+        return self._strips
 
     def drawn_edge_default(self) -> str:
         if self._drawn_edge is None:
@@ -521,6 +536,9 @@ class OsNode(base.MowbitePlannerNode):
 
     def drive_ignored(self) -> str:
         return 'MowBite OS: drives forwards only for now (M8)'
+
+    def strip_refused(self) -> str:
+        return '' if self.strips() else 'MowBite OS: not enabled here (the node\'s parameter drive_strip)'
 
     def back_out_ignored(self) -> str:
         return '' if self.backs_up() else self.drive_ignored()

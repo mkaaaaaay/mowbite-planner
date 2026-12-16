@@ -58,9 +58,9 @@ OpenMower RPCs (xbot_monitoring, JSON-RPC over MQTT):
                         counts once the one set here is gone.
                         leftovers_auto (the node's too): see below. remote_planning (the node's): see below, ignored
                         with why while there's no house computer with the code of here (no house computer, house
-                        computer out of date); the block remote: {reachable, arch, code_match, stack_match, why}. drive (forward, slope, reverse; for all areas and
-                        an area's own, which beats it): ignored with why where it's never planned (see
-                        drive_ignored), else forces {body_fit, spin_margin} with forces_why: what slope and reverse
+                        computer out of date); the block remote: {reachable, arch, code_match, stack_match, why}. drive (forward, slope, reverse, strip; for all areas
+                        and an area's own, which beats it): ignored with why where it's never planned (see
+                        drive_ignored; refused {strip: why}: those areas get no plan), else forces {body_fit, spin_margin} with forces_why: what slope and reverse
                         plan with whatever is set; with the setting for all areas slope or reverse body_fit and
                         spin_margin say so too (effective, effective_why). back_out (true: where a section ends in a
                         dead end it backs up along its way to where FTC turns on the spot, see mowbite_planner.starts;

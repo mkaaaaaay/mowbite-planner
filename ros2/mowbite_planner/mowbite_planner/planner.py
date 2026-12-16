@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from shapely.geometry import Polygon
 from shapely.prepared import prep
 
-from . import backing
+from . import backing, strip
 from .assemble import mow_parts
 from .bodyfit import _assemble, _field_turns, _lanes_field, _round_corners, _turn_at, unchecked_said
 from .complete import complete, leftovers
@@ -88,7 +88,8 @@ def plan_coverage(boundary: Sequence[Sequence[float]], obstacles: Sequence[Seque
     free_space, robot_space and transit_space are the map's as drawn. arrives(pose, came_from) (a robot that drives to
     the plan's sections itself, MowBite OS: whether it gets to the pose facing its heading from came_from, the end of
     the section before; None for the first): every section starts where it does, see starts.reached_starts. progress(stage, done, of): how far it got (progress.Progress). drive slope or reverse:
-    see backing.py; without the body set forwards, said in the warnings. back_out (drive forward): out of a dead end
+    see backing.py; without the body set forwards, said in the warnings. drive strip: see strip.py, a PlanningError
+    where it can't be planned (no body, blade_over_navigation). back_out (drive forward): out of a dead end
     where a section ends backing up, see starts.py (without arrives backed_out); without arrives a section's end and the
     next one's start where mower_logic would turn between them with no room left out (ends.left_ends). Stopped from
     outside
@@ -101,6 +102,9 @@ def plan_coverage(boundary: Sequence[Sequence[float]], obstacles: Sequence[Seque
         plan = _coverage(boundary, obstacles, cfg, start, end, drivable, keep_out, margins, mowed, reach_over, unmowed,
                          arrives, progress, bodies)
         return dataclasses.replace(plan, warnings=plan.warnings + told) if told else plan
+    if cfg.drive == 'strip':  # (refused where it can't be planned: never forwards instead)
+        return strip.planned(boundary, obstacles, cfg, start, drivable, keep_out, margins, reach_over, unmowed, bodies,
+                             arrives, mowed)
     if cfg.drive != 'forward':
         why = backing.unavailable(cfg)
         if why:

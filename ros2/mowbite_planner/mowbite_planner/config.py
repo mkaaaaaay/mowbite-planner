@@ -28,8 +28,9 @@ ROUTE_ORDERS = ('nearest', 'optimized')
 ORDER_BUDGET = 4000
 LANE_ORDERS = ('snake', 'skip')
 # how the mower drives an area (backing.py, with OpenMower's FTC back_up_with_plan): forward; slope: lanes only, up
-# forwards, down backwards (no turning on a slope); reverse: the whole plan backwards
-DRIVES = ('forward', 'slope', 'reverse')
+# forwards, down backwards (no turning on a slope); reverse: the whole plan backwards; strip (strip.py): a narrow area
+# with no room to turn, tracks along it driven in forwards and out backwards
+DRIVES = ('forward', 'slope', 'reverse', 'strip')
 # m, slope and reverse turn on the spot at least this far off the edges, with the body checked (backing up the mower
 # feels nothing behind it, no bumper there)
 DRIVE_SPIN_MARGIN = 0.05
@@ -245,6 +246,9 @@ class PlannerConfig:
     # drive forward: where a section ends in a dead end the mower can't get out of driving forwards, it backs up along
     # its own way to where it can (starts.py), with the body checked like slope and reverse; off: as before
     back_out: bool = False
+    # drive strip: every second track mowed backing up (strip.py); false: each mowed forwards, backed out with the blade
+    # off. A ~/plan_coverage request's override only (MowBite OS), no setting (REQUEST_ONLY)
+    mow_reverse: bool = False
     lane_order: str = 'snake'  # 'snake': neighbour after neighbour, 'skip': lanes far enough apart for U-turns
     # mowing areas of the map lying in the one planned (an area of its own with another angle or pattern): left out
     # and mowed round like an obstacle, they get their own plan. For the map's areas (mapfile.area_job), not here
@@ -545,14 +549,17 @@ class PlannerConfig:
 
     @classmethod
     def names(cls) -> Tuple[str, ...]:
-        """The settings, not the INTERNAL ones."""
-        return tuple(f.name for f in dataclasses.fields(cls) if f.name not in INTERNAL)
+        """The settings, not the INTERNAL and REQUEST_ONLY ones."""
+        return tuple(f.name for f in dataclasses.fields(cls) if f.name not in INTERNAL and f.name not in REQUEST_ONLY)
 
     def with_overrides(self, overrides: Mapping[str, Any]) -> 'PlannerConfig':
         """A copy with some settings changed, e.g. per area. Unknown names are an error, ints are fine for
         floats, None keeps the setting."""
         # (the ones that were settings once, from a settings file or a map of then)
         overrides = {n: v for n, v in overrides.items() if n not in INTERNAL and n not in RETIRED}
+        own = sorted(set(overrides) & set(REQUEST_ONLY))
+        if own:
+            raise PlanningError(f'no planner settings, a request\'s own only: {", ".join(own)}')
         unknown = sorted(set(overrides) - set(self.names()))
         if unknown:
             raise PlanningError(f'unknown planner settings: {", ".join(unknown)}')
@@ -681,7 +688,7 @@ class PlannerConfig:
             raise PlanningError(f'turn_types must be some of {", ".join(TURN_TYPES)}, got {self.turn_types!r}')
         for name in ('turn_radius_auto', 'split_zones', 'skip_outline_loops', 'skip_obstacle_loops', 'skip_lanes', 'nested_areas',
                      'turn_on_spot', 'headland_turns', 'body_fit', 'mop_up', 'lane_overlap_limit', 'back_out',
-                     'recorded_loop', 'blade_over_navigation'):
+                     'recorded_loop', 'blade_over_navigation', 'mow_reverse'):
             if not isinstance(getattr(self, name), bool):
                 raise PlanningError(f'{name} must be true or false, got {getattr(self, name)!r}')
 
@@ -689,6 +696,9 @@ class PlannerConfig:
 # fixed, no settings (with_overrides leaves them out): how the planner works inside
 INTERNAL = ('waypoint_spacing', 'simplify_tolerance', 'min_lane_length', 'transit_clearance',
             'body_tolerance', 'perimeter_corner_radius')
+# no settings, what a ~/plan_coverage request sets for itself (core.PLAN_COVERAGE_OVERRIDES): with_overrides refuses
+# them, so do the stored settings and an area's own
+REQUEST_ONLY = ('mow_reverse',)
 # settings (and a turn type) of before, with_overrides leaves them out: min_turn_radius is turn_radius, smooth_spins
 # not turn_on_spot, allow_reverse and k_turn (backing up) gone: OpenMower's FTC drives forwards, recorded_margin
 # edge_margin (mkay 10.11.)

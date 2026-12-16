@@ -839,6 +839,32 @@ def test_back_up_with_plan(make, planned):
 
 
 @fake_only
+def test_drive_strip(make, planned):
+    """drive_strip (false): an area with drive strip refused, NO_PLAN, why after "area <id>: ", planner.settings says it
+    as drive's refused; true: planned so whatever back_up_with_plan says. mow_reverse a request's override only (not a
+    preview's, no setting)."""
+    node = make()
+    send_map(node, the_map(planner={'drive': 'strip'}))
+    got, _ = rpc(node, 'planner.settings')
+    off = 'MowBite OS: not enabled here (the node\'s parameter drive_strip)'
+    assert got['settings']['drive']['refused'] == {'strip': off}
+    res = plan_area(node)
+    assert not res.success and res.code == 'NO_PLAN' and res.message.endswith('drive strip: ' + off), res.message
+    assert res.message.startswith('area a: ')
+    node = make(drive_strip=True)
+    send_map(node, the_map(planner={'drive': 'strip'}))
+    got, _ = rpc(node, 'planner.settings')
+    assert 'refused' not in got['settings']['drive']
+    assert plan_area(node, overrides=[override('mow_reverse', True), override('preview', True)]).success
+    assert planned.config().drive == 'strip' and planned.config().mow_reverse is False
+    assert 'kept from before' in plan_area(node).message  # (the same plan)
+    assert plan_area(node, overrides=[override('mow_reverse', True)]).success and planned.config().mow_reverse is True
+    assert rpc(node, 'planner.settings.set', {'mow_reverse': True}, 'r2')[1] is not None
+    send_map(node, the_map(planner={'drive': 'strip', 'mow_reverse': True}))
+    assert not plan_area(node).success
+
+
+@fake_only
 def test_recorded_loop_with_or_without_the_recording_body(make, planned):
     """recorded_loop on MowBite OS on every area (mkay 01.12.): one without recorded_body as recorded with this mower
     (body_hints still missing), one with it as recorded with that (a drawn one: the next test)."""
