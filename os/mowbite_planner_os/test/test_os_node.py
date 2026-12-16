@@ -864,6 +864,28 @@ def test_drive_strip(make, planned):
     assert not plan_area(node).success
 
 
+
+@fake_only
+@pytest.mark.real_planner
+def test_drive_strip_planned(make):
+    """drive_strip true: a strip off a navigation area (the way in, turned round in: the Tron's body doesn't turn in the
+    strip) planned with plan_coverage itself through the node, its last check and its line about the plan."""
+    node = make(body=dict(mower_width=0.281, robot_outline=[[0.605, 0.15], [0.54, 0.235], [-0.12, 0.235],
+                                                             [-0.12, -0.235], [0.54, -0.235], [0.605, -0.15]]),
+                drive_strip=True)
+    strip = [(1.0, -0.45), (4.0, -0.45), (4.0, 0.45), (1.0, 0.45)]
+    yard = [(-1.5, -1.5), (1.2, -1.5), (1.2, 1.5), (-1.5, 1.5)]
+    send_map(node, {'areas': [
+        {'id': 'yard', 'outline': ring(yard), 'properties': {'name': 'Yard', 'type': 'nav'}},
+        {'id': 's', 'outline': ring(strip),
+         'properties': {'name': 'Strip', 'type': 'mow', 'planner': {'drive': 'strip'}}}],
+        'docking_stations': [{'id': 'd', 'position': {'x': -1.0, 'y': 0.0}, 'heading': 0.0}]})
+    request = PlanCoverage.Request(boundary=polygon(strip), use_start_pose=True, start_pose=pose(0.0, 0.0, 0.0))
+    res = node._on_plan_coverage(request, PlanCoverage.Response())
+    assert res.success and res.code == '', res.message
+    plan = next(reversed(node.core.plans.values()))[0]
+    assert plan.stats['drive'] == 'strip' and plan.stats['strip']['tracks'] >= 3 and 'lanes at' in res.message
+
 @fake_only
 def test_recorded_loop_with_or_without_the_recording_body(make, planned):
     """recorded_loop on MowBite OS on every area (mkay 01.12.): one without recorded_body as recorded with this mower

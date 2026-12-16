@@ -12,6 +12,7 @@ PlanningError where it can't be planned: no plan forwards instead (MowBite OS' c
 import dataclasses
 import heapq
 import math
+import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import shapely
@@ -19,7 +20,7 @@ from shapely.geometry import LineString, MultiPoint, Point
 
 from .backing import S_STEEP, SHIFT, WHY, forced
 from .config import DRIVE_SPIN_MARGIN, LANE, TRANSIT, XY, CoveragePlan, PlannerConfig, PlanningError, SegmentInfo
-from .geometry import inset, polygons
+from .geometry import clean_polygon, inset, polygonal, polygons, union
 from .handover import _lengths
 from .maneuvers import path_length
 from .mathutil import Pose2D, angle_diff, normalize_angle
@@ -278,7 +279,8 @@ def _eased(row: List[XY]) -> List[XY]:
 
 def _turn_room(p: Pose2D, fp, transit_space) -> bool:
     """Whether the robot turns round within TURN_ROOM of p (on a grid TURN_STEP apart, where its centre may drive: the
-    area, the drivable areas next to it), the body fitting (MowBite OS gets it to p from there, its arrives says)."""
+    area, the drivable and the navigation areas next to it), the body fitting (MowBite OS gets it to p from there,
+    its arrives says)."""
     n = int(TURN_ROOM / TURN_STEP)
     near = sorted((i * i + j * j, i, j) for i in range(-n, n + 1) for j in range(-n, n + 1) if i * i + j * j <= n * n)
     for _, i, j in near:
@@ -511,9 +513,9 @@ def _space(boundary, obstacles, c: PlannerConfig, drivable, keep_out, margins, r
     return space, fp, parts[0]
 
 
-def _along(space, room, fp, start, arrives):
+def _along(space, room, fp, start, arrives, reach_over=()):
     """(the samples along the middle line from the entrance, their headings, the sides the body fits within at each,
-    the first and last sample of the strip)."""
+    the first and last sample of the strip). reach_over: the navigation areas, turned round in too (driven in)."""
     # (the middle line of the area there: through a neck the centre's room is too thin for its Voronoi edges)
     lawn = max(polygons(space.free), key=lambda p: p.intersection(room).area)
     pts, heads = samples(middle_line(lawn))
@@ -521,7 +523,8 @@ def _along(space, room, fp, start, arrives):
     first, last = longest_run(ext)
     if last - first + 1 < LEAST_BACK:
         raise PlanningError('drive strip: the body fits along less than %.1f m of the strip' % (LEAST_BACK * STEP))
-    if _entrance(pts, heads, first, last, fp.plain, space.transit_space, start, arrives):
+    turning = polygonal(union([space.transit_space] + [clean_polygon(r) for r in reach_over]))
+    if _entrance(pts, heads, first, last, fp.plain, turning, start, arrives):
         pts, heads, ext = _turned(pts, heads, ext)
         first, last = len(pts) - 1 - last, len(pts) - 1 - first
     return pts, heads, ext, first, last
@@ -555,6 +558,7 @@ def planned(boundary, obstacles, cfg: PlannerConfig, start, drivable=(), keep_ou
     with room to turn the entrance; arrives: see starts.py). Its config: cfg with the body check turned on (its
     warnings say where that was); stats['strip']: {tracks, left_out (the tracks too short, from 1), entrance [x, y],
     left_m2 (m2 the blade doesn't get to)}."""
+    t0 = time.perf_counter()
     why = refused(cfg)
     if why:
         raise PlanningError('drive strip: ' + why)
@@ -562,7 +566,7 @@ def planned(boundary, obstacles, cfg: PlannerConfig, start, drivable=(), keep_ou
         raise PlanningError('drive strip: no leftovers planned (the tracks go in and out only)')
     c = used(cfg)
     space, fp, room = _space(boundary, obstacles, c, drivable, keep_out, margins, reach_over, unmowed, bodies)
-    pts, heads, ext, first, last = _along(space, room, fp, start, arrives)
+    pts, heads, ext, first, last = _along(space, room, fp, start, arrives, reach_over)
     way, rows, skipped = _fitted(space, room, c, pts, heads, ext, first, last)
     longest = max(path_length(way.poses[s.start:s.end + 1]) for s in way.segments if s.reverse)
     if longest > BACK_OUT_MAX:  # (as far as back_out backs up)
@@ -582,8 +586,12 @@ def planned(boundary, obstacles, cfg: PlannerConfig, start, drivable=(), keep_ou
     back = sum(path_length(way.poses[s.start:s.end + 1]) for s in way.segments if s.reverse)
     told = {'tracks': len(rows), 'left_out': [j + 1 for j in skipped],
             'entrance': [round(rows[0][0][0], 3), round(rows[0][0][1], 3)], 'left_m2': round(left.area, 3)}
-    return dataclasses.replace(plan, stats=dict(plan.stats, drive='strip', lanes=len(rows) - len(skipped),
-                                                backing_m=back, strip=told))
+    turns = {'turns_' + k: 0 for k in ('u_turn', 'bulb', 'detour', 'pivot', 'fallback')}  # (every plan's stats)
+    return dataclasses.replace(plan, stats=dict(
+        plan.stats, **turns, loops=0, cells=0, area=space.free.area, edge_slots=len(space.slots), timings={},
+        planning_time=time.perf_counter() - t0,
+        chosen={'lane_spacing': round(c.lane_spacing, 4), 'perimeter_passes': 0, 'mode': 'fixed'},
+        drive='strip', lanes=len(rows) - len(skipped), backing_m=back, strip=told))
 
 
 def _mowed(plan: CoveragePlan):

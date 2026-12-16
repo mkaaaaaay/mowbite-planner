@@ -126,3 +126,21 @@ def test_refused():
     assert 'mow_reverse' not in PlannerConfig.names()
     with pytest.raises(PlanningError, match='a request\'s own only'):
         CFG.with_overrides({'mow_reverse': True})
+
+
+def test_turned_round_in_a_navigation_area():
+    """The entrance's room to turn round may lie in a navigation area (reach_over: the robot drives there) as in a
+    drivable one: the Tron's body (its outline) off a yard, turning round in the strip itself not; without the yard no
+    plan. Its stats those of every plan (the nodes' summary, remote planning)."""
+    tron = PlannerConfig(robot_width=0.47, robot_front=0.60, robot_rear=0.12, mower_width=0.281, blade_ahead=0.23,
+                         robot_outline=[(0.605, 0.15), (0.54, 0.235), (-0.12, 0.235), (-0.12, -0.235),
+                                        (0.54, -0.235), (0.605, -0.15)], drive='strip')
+    area = [(1.0, -0.45), (4.0, -0.45), (4.0, 0.45), (1.0, 0.45)]
+    yard = [(-1.5, -1.5), (1.2, -1.5), (1.2, 1.5), (-1.5, 1.5)]
+    plan = plan_coverage(area, [], tron, (0.0, 0.0, 0.0), reach_over=[yard])
+    assert plan.stats['strip']['tracks'] >= 3 and plan.stats['strip']['entrance'][0] < 1.2
+    for key in ('planning_time', 'turns_u_turn', 'turns_bulb', 'turns_detour', 'turns_pivot', 'turns_fallback',
+                'path_length', 'lane_length', 'perimeter_length', 'turn_length', 'transit_length', 'lanes', 'chosen'):
+        assert key in plan.stats, key
+    with pytest.raises(PlanningError, match='drive strip: neither end of the strip has room to turn'):
+        plan_coverage(area, [], tron, (0.0, 0.0, 0.0))
