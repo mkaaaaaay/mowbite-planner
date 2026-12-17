@@ -871,6 +871,8 @@ def test_rpc_settings(planner):
     assert rpc('planner.settings', 'null') == rpc('planner.settings', {})
     result, error = rpc('planner.settings')
     assert error is None and result['file'] == stored_file() and result['own_angle'] is False
+    with open(os.path.join(HERE, '..', '..', '..', 'ros2', 'mowbite_planner', 'mowbite_planner', 'contract.json')) as f:
+        assert result['interface'] == json.load(f)['interface'] == 7  # (the one number, contract.json's)
     s = result['settings']
     assert set(s) == set(core.PlannerConfig.names()) | {'planner', 'leftovers_auto', 'remote_planning'}
     assert s['leftovers_auto'] == {'value': False, 'default': False, 'stored': False, 'type': 'boolean',

@@ -507,6 +507,8 @@ def test_settings_over_rpc(make, tmp_path):
     got, error = rpc(node, 'planner.settings')
     assert error is None and got['settings']['turn_radius']['value'] == 0.3
     assert got['version'] == mowbite_planner.__version__
+    with open(os.path.join(HERE, '..', 'mowbite_planner', 'contract.json')) as f:
+        assert got['interface'] == json.load(f)['interface']  # (the one number, contract.json's)
     for name, why in MowbitePlannerNode.cannot.items():
         assert got['settings'][name]['ignored'] == why and not got['settings'][name]['settable'], name
     # (recorded_loop: ignored with why while what else is set keeps it from doing anything, here no body)

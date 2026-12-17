@@ -536,6 +536,13 @@ def asked_id():
     return getattr(REQUEST, 'id', None) or None
 
 
+def interface():
+    """contract.json's interface (in the package beside this file): what an app asks planner.settings for before
+    it sends what only a planner from that number on knows (6: planner.leftovers arm false, 7: drive strip)."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'contract.json')) as f:
+        return int(json.load(f)['interface'])
+
+
 
 def active_areas(data):
     """The map's active mowing areas with an id (what isn't one left out)."""
@@ -1118,7 +1125,7 @@ class PlannerCore:
                 'angle_steps': steps, 'angle_mows': mows,
                 'angle_turned': steps * current.base.angle_increment, 'finished_mows': self.angle['finished'],
                 'remote': house or {'reachable': False, 'arch': None, 'code_match': False, 'stack_match': False,
-                                    'why': why}, 'version': mowbite_planner.__version__}
+                                    'why': why}, 'version': mowbite_planner.__version__, 'interface': interface()}
 
     def forced_by(self, cfg):
         """(what cfg is planned with, what forces it) where drive slope or reverse or back_out turn the body check on

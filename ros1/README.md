@@ -105,7 +105,7 @@ set `overlap`, but never wider than the blade (the plan's warnings say so then):
 
 | Method | What it does |
 | --- | --- |
-| `planner.settings` | every setting with value, default, type, unit, range, and where it comes from |
+| `planner.settings` | every setting with value, default, type, unit, range, and where it comes from; `interface`: the planner's number in contract.json |
 | `planner.settings.set` | `{"turn_radius": 0.3, ...}`, checked as a whole, `null` resets one |
 | `planner.area.set` | `{"area_id": ..., "settings": {"turn_radius": 0.3, ...}}` an area's own settings (`null`: back to all areas'), `{"area_id": ..., "margin": 0.2}` an obstacle's own gap (`null`: gone), written into OpenMower's map (`map.replace`) |
 | `planner.plan` | a plan like the app's preview, plus segments, stats, warnings and how long mowing it takes (`duration`, gets better with every finished mow); `report: true` adds a check (unmowed bits, their outlines in `left` to draw them, where the body would stick out) |

@@ -257,6 +257,8 @@ def test_methods_on_the_bridge(make):
     assert node.subscribed['bridge/rpc/request'][2] == 100
     got, error = rpc(node, 'planner.settings')
     assert error is None and got['version'] == mowbite_planner.__version__
+    with open(os.path.join(HERE, '..', '..', '..', 'ros2', 'mowbite_planner', 'mowbite_planner', 'contract.json')) as f:
+        assert got['interface'] == json.load(f)['interface']  # (the one number, contract.json's)
     for name, why in OsNode.cannot.items():
         assert why.startswith('MowBite OS: ')
         assert got['settings'][name]['ignored'] == why and not got['settings'][name]['settable'], name
