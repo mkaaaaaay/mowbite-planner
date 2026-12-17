@@ -1071,6 +1071,9 @@ class PlannerCore:
                 why = dataclasses.replace(current.base, recorded_loop=True).recorded_off
                 if why:
                     entry['ignored'] = why
+            if name == 'blade_over_navigation':  # (how far the running blade may then reach over a path, m, up to mm)
+                reach = current.base.with_overrides({'mower_width': current.mower_width}).blade_reach
+                entry['reach'] = math.ceil(reach * 1000 - 1e-6) / 1000
             if name in ('body_fit', 'spin_margin'):
                 forced = self.forced_by(current.base)
                 if forced is not None:

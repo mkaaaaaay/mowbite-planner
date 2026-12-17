@@ -28,8 +28,9 @@ just use it. It runs in its own container next to OpenMower's.
 - **Navigation areas next to a lawn.** The body may reach over the edge into one (the path stays on the lawn), so a
   bed close to that edge is mowed round. Where only a real edge is beyond, a slot too narrow for the body is closed
   if going round the bed leaves less unmowed. The blade stays off a navigation area; with `blade_over_navigation`
-  the running blade may reach up to about 4 cm over it (further the further ahead of the centre it sits) where the
-  mower turns, goes round something or mows what was left.
+  the running blade may reach over it where the mower turns, goes round something or mows what was left, up to
+  `blade_ahead` and half the blade past the lawn's line (0.275 m with `blade_ahead` 0.185 and an 18 cm blade; the
+  settings page shows it for the mower's own).
 - **Docking station.** Plans start on the loop next to it and end close to it.
 - **Same map, same plan.** The plan never depends on where the mower is, so an interrupted mow resumes.
 
@@ -105,7 +106,7 @@ set `overlap`, but never wider than the blade (the plan's warnings say so then):
 
 | Method | What it does |
 | --- | --- |
-| `planner.settings` | every setting with value, default, type, unit, range, and where it comes from; `interface`: the planner's number in contract.json |
+| `planner.settings` | every setting with value, default, type, unit, range, and where it comes from (`blade_over_navigation` with `reach`: how far the running blade may then reach over a path, m); `interface`: the planner's number in contract.json |
 | `planner.settings.set` | `{"turn_radius": 0.3, ...}`, checked as a whole, `null` resets one |
 | `planner.area.set` | `{"area_id": ..., "settings": {"turn_radius": 0.3, ...}}` an area's own settings (`null`: back to all areas'), `{"area_id": ..., "margin": 0.2}` an obstacle's own gap (`null`: gone), written into OpenMower's map (`map.replace`) |
 | `planner.plan` | a plan like the app's preview, plus segments, stats, warnings and how long mowing it takes (`duration`, gets better with every finished mow); `report: true` adds a check (unmowed bits, their outlines in `left` to draw them, where the body would stick out) |

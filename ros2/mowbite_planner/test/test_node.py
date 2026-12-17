@@ -519,12 +519,16 @@ def test_settings_over_rpc(make, tmp_path):
     overlap, width = got['settings']['overlap'], got['settings']['mower_width']
     assert (overlap['min'], overlap['max'], overlap['max_exclusive']) == (0.0, 1.0, True)
     assert width['min_exclusive'] and 'min_exclusive' not in overlap and 'max_exclusive' not in margin
-    got, _ = rpc(node, 'planner.settings.set', {'robot_width': 0.4, 'robot_front': 0.43, 'robot_rear': 0.14}, 'r1a')
+    got, _ = rpc(node, 'planner.settings.set', {'robot_width': 0.4, 'robot_front': 0.43, 'robot_rear': 0.14,
+                                                 'blade_ahead': 0.185}, 'r1a')
     assert 'ignored' not in got['settings']['recorded_loop']
+    # (how far the running blade may reach over a path with blade_over_navigation: blade_ahead and half the blade)
+    half = 0.5 * got['settings']['mower_width']['value']
+    assert got['settings']['blade_over_navigation']['reach'] == pytest.approx(0.185 + half)
     got, _ = rpc(node, 'planner.settings.set', {'edges': 'hard', 'recorded_loop': True}, 'r1b')
     assert got['settings']['recorded_loop']['ignored'].startswith('edges hard')
     rpc(node, 'planner.settings.set', dict.fromkeys(('robot_width', 'robot_front', 'robot_rear', 'edges',
-                                                     'recorded_loop')), 'r1c')
+                                                     'recorded_loop', 'blade_ahead')), 'r1c')
     got, error = rpc(node, 'planner.settings.set', {'fill_pattern': 'concentric'}, 'r2')
     assert error is None and got['settings']['fill_pattern']['stored']
     with open(tmp_path / 'planner' / 'mowbite_planner_settings.json') as f:

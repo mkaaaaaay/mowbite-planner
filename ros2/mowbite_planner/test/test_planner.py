@@ -1289,24 +1289,53 @@ def test_blade_keeps_off_navigation_areas(ahead, order, radius):
     assert any(fp.body(p.x, p.y, p.yaw).intersection(Polygon(path)).area > 0.01 for p in plan.poses)
 
 
-@pytest.mark.parametrize('ahead, order, radius', [(0.0, 'skip', 0.4), (0.17, 'snake', 0.25)])
-def test_blade_over_navigation(ahead, order, radius):
+def reach_past(plan, lawn, path):
+    """How far past the lawn's line the blade's disc reaches over path at the plan's poses (turning on the spot: every
+    2 degrees between): from its middle out of the lawn its distance to it and the half width, in it the half width
+    less its distance to the line."""
+    cfg, lawn = plan.config, Polygon(lawn)
+    half, ahead, left = 0.5 * cfg.mower_width, cfg.blade_ahead, cfg.blade_offset
+    over, deepest = Polygon(path).difference(lawn), 0.0
+    for p, q in zip(plan.poses, plan.poses[1:] + plan.poses[-1:]):
+        turn = normalize_angle(q.yaw - p.yaw) if math.hypot(q.x - p.x, q.y - p.y) < 1e-3 else 0.0
+        n = max(1, int(abs(turn) / math.radians(2)))
+        for k in range(n + 1):
+            yaw = p.yaw + turn * k / n
+            mid = Point(p.x + ahead * math.cos(yaw) - left * math.sin(yaw),
+                        p.y + ahead * math.sin(yaw) + left * math.cos(yaw))
+            if over.distance(mid) < half:
+                inside = lawn.contains(mid)
+                deepest = max(deepest, half - lawn.exterior.distance(mid) if inside else lawn.distance(mid) + half)
+    return deepest
+
+
+TANGO = dict(robot_width=0.505, robot_front=0.6, robot_rear=0.21, mower_width=0.30, blade_ahead=0.225,
+             lane_spacing_max=0.25)  # (Apehaenger's John Deere Tango E5, outline as a rectangle)
+TRON = dict(robot_width=0.47, robot_front=0.605, robot_rear=0.12, mower_width=0.281, blade_ahead=0.17,
+            lane_spacing_max=0.23, recorded_loop=True)
+
+
+@pytest.mark.parametrize('body, order, radius', [
+    (dict(NX60I, mower_width=0.18, lane_spacing_max=0.15), 'skip', 0.4),
+    (dict(NX60I, mower_width=0.18, lane_spacing_max=0.15, blade_ahead=0.17), 'snake', 0.25),
+    (dict(NX60I, mower_width=0.18, lane_spacing_max=0.15, blade_ahead=0.17, perimeter_offset=0.0, edge_margin=0.0),
+     'skip', 0.25), (TANGO, 'skip', 0.0), (TRON, 'skip', 0.44)])
+def test_blade_over_navigation(body, order, radius):
     """blade_over_navigation: the blade may reach over a navigation area next to the lawn as far as the turns, the
-    ways round and mop_up go out (body_tolerance past the first loop, the blade ahead of the centre further), the plan
+    ways round and mop_up go out, never further past the lawn's line than blade_reach (the bound the pages show, mkay
+    17.12.: the Tango's blade 0.286 m over a path in Apehaenger's garden, past body_tolerance + blade_ahead), the plan
     has nothing the blade keeps off then; off by default, true or false only."""
     lawn = [(0, 0), (6, 0), (6, 1.7), (1, 1.7), (1, 2.3), (6, 2.3), (6, 4), (0, 4)]
     path = [(1, 1.7), (7, 1.7), (7, 2.3), (1, 2.3)]
-    base = dict(NX60I, mower_width=0.18, lane_spacing_max=0.15, blade_ahead=ahead, angle=0.0, lane_order=order,
-                turn_radius=radius)
+    base = dict(NX60I, angle=0.0, lane_order=order, turn_radius=radius, **body)
     assert PlannerConfig().blade_over_navigation is False
     off = plan_coverage(lawn, [], PlannerConfig(**base), start=(0.5, 0.5, 0.0), end=(0.5, 0.5), reach_over=[path])
     cfg = PlannerConfig(**dict(base, blade_over_navigation=True))
     plan = plan_coverage(lawn, [], cfg, start=(0.5, 0.5, 0.0), end=(0.5, 0.5), reach_over=[path])
     got = check_plan(plan)
     assert got['body_out'] == [] and got['blade_over'] == [] and plan.unmowed is None and off.unmowed is not None
-    blade = footprint.Blade(Polygon(path).difference(Polygon(lawn)), 0.5 * cfg.mower_width, ahead, 0.0)
-    deepest = max(blade.depth(p.x, p.y, p.yaw)[0] for p in plan.poses)
-    assert 0.0 < deepest <= cfg.body_tolerance + abs(ahead) + 1e-6
+    assert reach_past(off, lawn, path) <= footprint.BLADE_SLACK
+    assert 0.0 < reach_past(plan, lawn, path) <= cfg.blade_reach + 1e-6
     with pytest.raises(PlanningError, match='blade_over_navigation must be true or false'):
         PlannerConfig(blade_over_navigation=1).validate()
 

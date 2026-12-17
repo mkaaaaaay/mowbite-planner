@@ -177,10 +177,11 @@ PARAMETERS = {
     'blade_ahead': (0.0, "how far the blade's centre sits ahead of the mower's centre [m] (OpenMower's base_link "
                     'between the drive wheels), negative: behind. The lanes start and end that much earlier',
                     math.isfinite, 'must be a number'),
-    'blade_over_navigation': (False, 'the running blade may reach up to about 4 cm (further the further ahead it '
-                              'sits, blade_ahead) over the navigation areas next to the area where the mower '
-                              'turns, goes round something or mows what was left. False: the body may reach over '
-                              'them, the blade not', None, ''),
+    'blade_over_navigation': (False, 'the running blade may reach over the navigation areas next to the area where '
+                              'the mower turns, goes round something or mows what was left, up to blade_ahead and '
+                              'half the blade past the area\'s line (0.275 m: blade_ahead 0.185, mower_width 0.18; '
+                              'planner.settings: reach). False: the body may reach over them, the blade not', None,
+                              ''),
     'perimeter_order': ('first', 'perimeter loops first or last (last mows over the marks the turns leave)',
                         lambda v: v in PERIMETER_ORDERS, 'must be first or last'),
     'perimeter_direction': ('auto', 'perimeter loops ccw or cw, auto: the way the mower faces, random: ccw or cw at '

@@ -359,9 +359,9 @@ class PlannerConfig:
     # base_link between the drive wheels; negative: behind it). The lanes start and end that much earlier, so the
     # blade mows them where they are
     blade_ahead: float = 0.0
-    # the blade may reach over the navigation areas next to the area (plan_coverage's reach_over) as far as the turns,
-    # the ways round and mop_up go out there (body_tolerance past the first loop, blade_ahead further). False (mkay
-    # 14.12.): the body may reach over them, the blade not, as by the areas not to mow (off those it keeps either way)
+    # the running blade may reach over the navigation areas next to the area (plan_coverage's reach_over) where the
+    # turns, the ways round and mop_up go, up to blade_reach past the area's line. False (mkay 14.12.): the body may
+    # reach over them, the blade not, as by the areas not to mow (off those it keeps either way)
     blade_over_navigation: bool = False
     # the outermost loop along the outline drives the line the area was recorded on: the mower's centre on that line,
     # the way it was recorded (the way its points go, whatever perimeter_direction says), recorded_loop_margin m inside
@@ -500,6 +500,17 @@ class PlannerConfig:
     def centre_offset(self) -> float:
         """m, how far the mower's centre keeps off the outline and the obstacles."""
         return self.blade_loop_offset + abs(self.blade_offset)
+
+    @property
+    def blade_reach(self) -> float:
+        """m, how far past the area's line the running blade may reach over a navigation area with
+        blade_over_navigation (mkay 17.12., the bound the pages show): its middle hypot(blade_ahead, blade_offset) off
+        the mower's centre, the centre no further out than the first loop less body_tolerance (drive_space) and the
+        recorded loop's margin less RECORDED_OFF (outside the line only where those are less than nothing)."""
+        inside = self.centre_offset - (self.body_tolerance if self.body else 0.0)
+        if self.loop_recorded:
+            inside = min(inside, self.recorded_loop_margin - RECORDED_OFF)
+        return math.hypot(self.blade_ahead, self.blade_offset) + 0.5 * self.mower_width + max(0.0, -inside)
 
     @property
     def body(self) -> bool:
