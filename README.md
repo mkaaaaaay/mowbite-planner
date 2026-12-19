@@ -4,6 +4,8 @@ A mowing planner for OpenMower that knows how big your mower is. It takes the pl
 (slic3r): OpenMower asks it for the route and mows it like always. The difference: it keeps the whole mower away from
 edges and obstacles, not just its middle.
 
+MowBite OS on the Airseekers Tron uses the same planner, as a ROS 2 node of its own (`os/`).
+
 **Still experimental.** In use on three mowers so far, among them a YardForce NX60i and a John Deere Tango E5. It
 mows, but expect rough edges and settings that still change.
 
@@ -107,6 +109,21 @@ Tests (the planner only needs shapely, the tests pytest):
 python3 -m venv /tmp/venv && /tmp/venv/bin/pip install shapely pytest
 /tmp/venv/bin/python -m pytest ros2/mowbite_planner/test ros1/mowbite_planner_ros1/test sim/test
 ```
+
+## The MowBite project
+
+- [MowBite](https://github.com/mkaaaaaay/mowbite): the app on the mower, with live dashboard, map editor, recording
+  areas by driving, schedule and history.
+- [MowBite OS](https://github.com/mkaaaaaay/mowbite-os): the software that runs a robot mower, in beta for the
+  Airseekers Tron.
+- [MowBite OS installer](https://github.com/mkaaaaaay/airseekers-tron-installer): puts MowBite OS on an Airseekers
+  Tron over USB and takes it back to the vendor system.
+- [MowBite for Home Assistant](https://github.com/mkaaaaaay/mowbite-ha): Home Assistant integration for mowers that
+  run OpenMower or MowBite OS, with the MowBite card and map.
+- [MowBite Updater](https://github.com/mkaaaaaay/mowbite-updater): keeps OpenMower, MowBite and the planner up to date
+  on OpenMower mowers.
+- [mowbite.com](https://mowbite.com): the website with all parts.
+- [MowBite Discord](https://discord.gg/VpPFRx9Ce4): questions, test reports and news.
 
 ## License
 
