@@ -178,9 +178,18 @@ class Placer:
             return COST
         if not first and d.gain < PER_M * path_length(new[0][len(tail[0]) - 1:]):
             return COST
+        if not self._inside(way, m):
+            return ACCESS
         if not self._fits(tail, _joined(_plain(way), _plain(m.poses))[0], ([], [])):
             return ACCESS
         return way, d, new, back
+
+    def _inside(self, way: List[Pose2D], m: Move) -> bool:
+        """Whether _turn_at's poses before turning on the spot lie where the centre may be too, on m mowing, on the way
+        to it driving (between two poses the way may cut a corner of where it may be)."""
+        kit = self.kit
+        return bool(kit.inside(_ahead(kit.fp, _plain(m.poses))[0]).all()) and \
+            bool(kit.inside(_ahead(kit.fp, _joined(_plain(way), _plain(m.poses)))[0], True).all())
 
     def _way(self, tail: List[Pose2D], m: Move) -> Optional[List[Pose2D]]:
         """The way from the tail's end onto m, drive.py's or straight on: the one turning on the spot, kinking and

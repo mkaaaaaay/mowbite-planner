@@ -92,17 +92,17 @@ ROUND_STEP = 0.05
 # either way, so the corners that swing out keep off the edges (the way across, p95 3 cm, the margins take)
 TRACK_TURN = math.radians(8.0)
 # m, with the body checked: where the path goes another way at a place and leaves LOOP_LEFT m or more of a loop out
-# there (round a bend of the edge the front swings out, and no short way fits), that stretch of the loop runs further in
-# instead: a step of LOOP_IN[0] at a time, LOOP_IN[1] at most (the next loop mows what's further in), getting there and
-# back over LOOP_EASE m, the least and the shortest that fit. A stretch on its own, else with the next LOOP_JOIN ones
-# close after it, else with all of those; LOOP_TRIES tried at most for a loop (_Route.loop_in). Where a stretch there
-# still sticks out (a corner too tight for the body, its front swinging out further than LOOP_IN[1]), Dubins' way of
-# LOOP_ROUND m (the widest that fits) in its place from the loop's way LOOP_ROUND_REACH m before it at most onto its way
-# as far after it, the closest first: the corner rounded off, the loop on along the edge on both sides (stretches less
-# than LOOP_ROUND_GAP m apart one, LOOP_ROUND_TRIES tried at most for a stretch, _Route.loop_round: a sharp corner
-# where an edge meets a bed only fits further off it than the closest few hundred ways). Kept where the path then
-# leaves LOOP_GAIN m2 less unmowed
-LOOP_LEFT = 0.3
+# there (round a bend of the edge the front swings out, and no short way fits; the long places first, then the short
+# ones too), that stretch of the loop runs further in instead: a step of LOOP_IN[0] at a time, LOOP_IN[1] at most (the
+# next loop mows what's further in), getting there and back over LOOP_EASE m, the least and the shortest that fit. A
+# stretch on its own, else with the next LOOP_JOIN ones close after it, else with all of those; LOOP_TRIES tried at most
+# for a loop (_Route.loop_in). Where a stretch there still sticks out (a corner too tight for the body, its front
+# swinging out further than LOOP_IN[1]), Dubins' way of LOOP_ROUND m (the widest that fits) in its place from the loop's
+# way LOOP_ROUND_REACH m before it at most onto its way as far after it, the closest first: the corner rounded off, the
+# loop on along the edge on both sides (stretches less than LOOP_ROUND_GAP m apart one, LOOP_ROUND_TRIES tried at most
+# for a stretch, _Route.loop_round: a sharp corner where an edge meets a bed only fits further off it than the closest
+# few hundred ways). Kept where the path then leaves LOOP_GAIN m2 less unmowed
+LOOP_LEFT = (1.5, 0.3)
 LOOP_GAIN = 0.01
 LOOP_IN = (0.02, 0.1)
 LOOP_EASE = (0.5, 1.0, 2.0)

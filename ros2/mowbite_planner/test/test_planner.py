@@ -14,7 +14,7 @@ from typing import Dict, List
 
 import pytest
 from shapely import affinity
-from shapely.geometry import LineString, MultiPoint, Point, Polygon
+from shapely.geometry import LineString, MultiLineString, MultiPoint, Point, Polygon
 from shapely.ops import nearest_points, substring, unary_union
 from shapely.prepared import prep
 
@@ -1241,8 +1241,9 @@ def test_loop_further_in_round_a_bend(monkeypatch):
 
 
 def test_loop_repair_at_short_places(monkeypatch):
-    """loopfit.fit_rings tries a loop further in where the body fit leaves LOOP_LEFT m of it out at a place (0.3 m
-    too) and keeps it where the path then leaves LOOP_GAIN m2 less unmowed (0.01 m2 too)."""
+    """loopfit.fit_rings tries a loop further in where the body fit leaves LOOP_LEFT m of it out at a place, at the
+    long places first (1.5 m), then at the short ones too (0.3 m), each kept where the path then leaves LOOP_GAIN m2 less
+    unmowed (0.01 m2 too)."""
     from mowbite_planner import loopfit
     asked, back = [], []
 
@@ -1252,7 +1253,7 @@ def test_loop_repair_at_short_places(monkeypatch):
 
     unmowed = {}
     route = types.SimpleNamespace(segments=[], loop_side={}, loops_on=lambda ends: {}, loops_back=back.append,
-                                  loops_in=lambda places: asked.append(places) or {0: []})
+                                  loops_in=lambda places: asked.append(places) or ({0: []} if places else {}))
     monkeypatch.setattr(loopfit, '_fit_body', fit_body)
     monkeypatch.setattr(loopfit, '_assemble', lambda segments: (['in'], []))
     monkeypatch.setattr(loopfit, '_round_corners', lambda route, poses, segments: (poses, segments))
@@ -1264,7 +1265,7 @@ def test_loop_repair_at_short_places(monkeypatch):
         asked.clear()
         back.clear()
         _, (poses, _, _) = loopfit.fit_rings(route, (['planned'], []), None)
-        assert asked == [[(1.0, 2.0, 0.4)]]
+        assert asked == [[], [(1.0, 2.0, 0.4)]]
         assert (poses == ['in']) is kept and bool(back) is not kept
 
 
@@ -1758,7 +1759,11 @@ def test_body_fits_at_any_angle(deg):
     # (the drives' corners rounded, also into the ends of loops and lanes next to them, turn_radius at most)
     drives = prep(MultiPoint([(p.x, p.y) for s in plan.segments if s.kind == TRANSIT or s in ways
                               for p in plan.poses[s.start:s.end + 1]]).buffer(cfg.turn_radius + 1e-6))
-    assert all((p.x, p.y) in planned or drives.contains(Point(p.x, p.y)) for s in plan.segments
+    # (a loop's stretch further in where the body would stick out, loopfit.fit_rings: config.LOOP_IN[1] at most)
+    loops = prep(MultiLineString([[(p.x, p.y) for p in off.poses[s.start:s.end + 1]] for s in off.segments
+                                  if s.kind == PERIMETER and s.end > s.start]).buffer(config.LOOP_IN[1] + 1e-6))
+    assert all((p.x, p.y) in planned or drives.contains(Point(p.x, p.y)) or
+               s.kind == PERIMETER and loops.contains(Point(p.x, p.y)) for s in plan.segments
                if s.kind != TRANSIT and s not in ways for p in plan.poses[s.start:s.end + 1])
     fit = plan.stats['body_fit']
     assert fit['fixed'] == len(ways) > 0 and len(fit['places']) == fit['fixed'] + fit['left']
@@ -1845,6 +1850,9 @@ def test_body_fit_starts_later(monkeypatch):
     monkeypatch.setattr(bodyfit, 'FIT_ROUND', 0)
     monkeypatch.setattr(_Route, '_start_at', lambda self, poses, target: None)
     monkeypatch.setattr('mowbite_planner.rings.repaired', lambda poses, *args, **kw: (poses, 0, 0))
+    # (nor the loops' repairs, loopfit.fit_rings: they'd go another way at other places either way)
+    monkeypatch.setattr(_Route, 'loops_in', lambda self, places: {})
+    monkeypatch.setattr(_Route, 'loops_on', lambda self, ends: {})
     plans = []
     for start in (0.0, FIT_START):
         monkeypatch.setattr(bodyfit, 'FIT_START', start)
@@ -1856,7 +1864,11 @@ def test_body_fit_starts_later(monkeypatch):
     assert len(plans[1].section_starts) == 1 and plans[1].poses[0] != plans[0].poses[0]
     assert plan_footprint(plans[1]).fits_pose(*plans[1].poses[0])
     assert later['left'] == 0 and not any('places left out' in w for w in plans[1].warnings)
-    assert path_length(plans[1].poses) < path_length(plans[0].poses)
+
+    def planned(plan):  # (the path but for mop_up's moves at its end: they go where what's left is)
+        end = min([s.start for s in plan.segments if s.maneuver == 'mop_up'] or [len(plan.poses) - 1])
+        return path_length(plan.poses[:end + 1])
+    assert planned(plans[1]) < planned(plans[0])
     # FIT_LATER further on: no jump there either, the start a place left out
     monkeypatch.setattr(bodyfit, 'FIT_START', 0.0)
     monkeypatch.setattr(bodyfit, 'FIT_LATER', FIT_LATER)
@@ -2275,7 +2287,8 @@ def test_loop_round_tight_tip(monkeypatch):
     without = plan_coverage(neck, [], cfg, start=(0.5, 0.5, 0.0))
     report, before = check_plan(plan), check_plan(without)
     assert report['body_out'] == [] and before['body_out'] == []
-    assert report['left_m2'] < 0.05 and before['left_m2'] < 0.35
+    # (mop_up takes none of what's left here: not worth the way, complete.PER_M)
+    assert report['left_m2'] < 0.07 and before['left_m2'] < 0.35
 
 
 def test_loop_round_where_beds_meet_the_edge(monkeypatch):
@@ -2642,6 +2655,9 @@ def test_body_fit_ends_before(monkeypatch, lead):
     (unchecked, a warning). mop_up off: a move of its after the loop would end the path."""
     cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.0, perimeter_order='last', mop_up=False))
     lawn, dock = rect(0, 0, 10, 6), (5, -0.3, 0.0)
+    # (nor the loops' repairs, loopfit.fit_rings: the loops as planned)
+    monkeypatch.setattr(_Route, 'loops_in', lambda self, places: {})
+    monkeypatch.setattr(_Route, 'loops_on', lambda self, ends: {})
     planned = plan_coverage(lawn, [], dataclasses.replace(cfg, body_fit=False), start=dock, end=dock[:2])
     end, last = planned.poses[-1], set(planned.poses[-2:])
 
@@ -2966,8 +2982,12 @@ def test_skip_lanes_leaves_the_fill_alone(pattern):
     field = planner.fill_field(plan.config, plan.lane_region)
     assert field.area > 200.0 and plan.stats['mop_up']['area'] < 0.5 and plan.stats['mop_up']['left_m2'] < 3.0
     mowed = track_mowed(blade_runs(plan), cfg.mower_width, cfg.blade_ahead, cfg.blade_offset)
-    with pytest.raises(NothingLeft):
-        plan_coverage(GARDEN, [TREE, BED], plan.config, start=(1, 1, 0.0), end=(1, 1), mowed=mowed)
+    # (of what mop_up leaves, not worth its way from the path's end, a mow left's own path may take a little)
+    try:
+        more = plan_coverage(GARDEN, [TREE, BED], plan.config, start=(1, 1, 0.0), end=(1, 1), mowed=mowed)
+        assert more.stats['leftovers']['area'] < 0.05
+    except NothingLeft:
+        pass
     assert planner.fill_field(cfg, plan_coverage(GARDEN, [TREE, BED], cfg).lane_region) is None
 
 
@@ -3138,10 +3158,12 @@ def far_turns_in(plan, field, apart):
 
 
 def unreported(plan, inside, found):
-    """Of the poses inside, those on a drive with no place stats['headland_turns'] reports on it."""
+    """Of the poses inside, those on a drive with no place stats['headland_turns'] reports on it, but for mop_up's
+    drives turning on an arc there (not on the spot: they may, complete.Placer._fitting)."""
     places = {tuple(p) for p in found['places']}
     return [i for i in inside for s in plan.segments if s.start < i <= s.end and not any(
-        (round(p.x, 2), round(p.y, 2)) in places for p in plan.poses[s.start:s.end + 1])]
+        (round(p.x, 2), round(p.y, 2)) in places for p in plan.poses[s.start:s.end + 1])
+        and not (s.maneuver == 'mop_up' and not same_position(plan.poses[i - 1], plan.poses[i]))]
 
 
 def test_headland_turns():
@@ -3735,14 +3757,16 @@ def test_turn_on_spot():
 
     # (without spin_margin: with it no turn on the spot between the lanes fits by the edges here)
     cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.3, spin_margin=0.0))
-    plain = plan_coverage(GARDEN, [TREE, BED], cfg, start=(1, 1, 0.0), end=(1, 1))
     spot = dataclasses.replace(cfg, turn_on_spot=True)
     plan = plan_coverage(GARDEN, [TREE, BED], spot, start=(1, 1, 0.0), end=(1, 1))
     check_invariants(plan, spot, [TREE, BED])
     assert loops(plan) == 0 and plan.stats['turns_bulb'] == 0
     report = check_plan(plan)
     assert report['body_out'] == [] and len(plan.section_starts) == 1
-    assert report['left_m2'] <= check_plan(plain)['left_m2'] + 0.2
+    # (as well mowed by the lanes and turns: mop_up's moves then go where what's left is, as far as they're worth it)
+    plain, plan = (plan_coverage(GARDEN, [TREE, BED], dataclasses.replace(c, mop_up=False), start=(1, 1, 0.0),
+                                 end=(1, 1)) for c in (cfg, spot))
+    assert check_plan(plan)['left_m2'] <= check_plan(plain)['left_m2'] + 0.2
     with pytest.raises(PlanningError, match='turn_on_spot'):
         PlannerConfig(turn_on_spot=1).validate()
 

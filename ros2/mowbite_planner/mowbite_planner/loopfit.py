@@ -351,14 +351,15 @@ def _smooth_spins(route, cfg: PlannerConfig) -> None:
 
 
 def fit_rings(route, planned, free) -> Tuple[Any, Tuple[List[Pose2D], List[Any], Dict[str, Any]]]:
-    """_fit_body on the planned path (poses, segments), then where that leaves a loop out for long at a place the loop
-    further in there instead, then where it leaves a loop's start or end out the loop on past its start (LOOP_ON):
-    each kept where that leaves LOOP_GAIN m2 less unmowed (and no more places out). The planned path that's fitted
-    and what _fit_body made of it."""
+    """_fit_body on the planned path (poses, segments), then where that leaves a loop out for long at a place the
+    loop further in there instead (LOOP_LEFT: the long places first, then the short ones too), then where it leaves
+    a loop's start or end out the loop on past its start (LOOP_ON): each kept where that leaves LOOP_GAIN m2 less
+    unmowed (and no more places out). The planned path that's fitted and what _fit_body made of it."""
     poses, segments, fitted = _fit_body(route, *planned)
-    for change in (lambda: route.loops_in([p for p in fitted['places'] if p[2] >= LOOP_LEFT]),
+    for change in [lambda least=least: route.loops_in([p for p in fitted['places'] if p[2] >= least])
+                   for least in LOOP_LEFT] + [
                    lambda: route.loops_on({name: m + LOOP_ON for name, m in _loop_ends(
-                       *planned, fitted['spans'], route.loop_side).items()})):
+                       *planned, fitted['spans'], route.loop_side).items()})]:
         before = change()
         if not before:
             continue
