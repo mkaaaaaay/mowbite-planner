@@ -245,6 +245,33 @@ def test_temporary_obstacles_and_cut_plan(make):
     assert (early.success, early.code) == (False, 'NOT_READY')
 
 
+def test_cut_plan_one_limit(make, monkeypatch):
+    """~/cut_plan's ways together get transit_search_limit from when it took the request, CUT_LIMIT s at most (0 or
+    more: that), SEARCH_LIMIT then with nothing of the cut (Master 14.12.: mowbite_logic waits 30 s for it)."""
+    assert os_module.CUT_LIMIT == 20.0
+    seen = seen_circle(3.0, 1.2, 0.35)
+    real = os_module.cut_plan
+
+    def late(*args, **kw):  # (the time before the first way counts too)
+        time.sleep(0.35)
+        return real(*args, **kw)
+
+    def cut(node):
+        lane = [(1.0 + 0.1 * i, 1.2, 0.0) for i in range(56)]
+        path = node_module.to_path_msg([Pose2D(*p) for p in lane], 'map', node.get_clock().now().to_msg())
+        return node._on_cut_plan(CutPlan.Request(start=pose(1.0, 1.2, 0.0), path=path, section_start=[0],
+                                                 from_pose=0, drivable_areas=[polygon(GARDEN)], obstacles=[],
+                                                 temporary_obstacles=[polygon(seen)]), CutPlan.Response())
+    assert cut(make(transit_search_limit=0.3)).success
+    monkeypatch.setattr(os_module, 'cut_plan', late)
+    got = cut(make(transit_search_limit=0.3))
+    assert (got.success, got.code, list(got.piece_first)) == (False, 'SEARCH_LIMIT', [])
+    assert got.message == 'cutting the plan failed: not done in 0.3 s (transit_search_limit, 20 s at most)'
+    monkeypatch.setattr(os_module, 'CUT_LIMIT', 0.3)
+    for limit in (0.0, 60.0):
+        assert cut(make(transit_search_limit=limit)).code == 'SEARCH_LIMIT'
+
+
 @fake_only
 def test_methods_on_the_bridge(make):
     """Registered on bridge/rpc/methods (latched, node_id mowbite_planner), asked on bridge/rpc/request, answered on

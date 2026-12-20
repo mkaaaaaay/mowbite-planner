@@ -84,7 +84,8 @@ robot, the node mowbite_planner (executable mowbite_planner_os_node).
     (interface 5): the poses to mow next, where no way leaves the start driven on along them first, drive_on_length m.
   - ~/cut_plan (CutPlan, interface 3; not with role transit): a plan cut by temporary obstacles, the pieces the robot
     goes on with and a way checked to each one after poses left out (transit_route.cut_plan), in ~/plan_transit's group
-    and thread, each way with transit_search_limit.
+    and thread, all its ways together within transit_search_limit, CUT_LIMIT s at most, from when it took the request
+    (SEARCH_LIMIT then, nothing of the cut).
   - every plan checked once more before it's kept or given out (checked: ~/plan_coverage with and without the map,
     planner.plan, what a mow left): the body's check of the tests (report.rules: sweep.body_out with the plan's
     Footprint, the blade aside). Where the body sticks out the plan is refused, ~/plan_coverage's code BODY_OUT, the
@@ -184,6 +185,9 @@ SETTINGS_FILE = os.path.join('planner', 'mowbite_planner_settings.json')
 # s ~/plan_transit looks for a way at most by default (transit_search_limit; mowbite_logic waits plan_timeout, 30 s,
 # for its answer)
 SEARCH_LIMIT = 6.0
+# s ~/cut_plan takes at most in all from when it takes a request (all its ways together, no part of a cut answered
+# after it): transit_search_limit where that's less (and not 0); mowbite_logic waits plan_timeout, 30 s, for it too
+CUT_LIMIT = 20.0
 # m, the most a request's max_outside may be (~/plan_transit, ~/cut_plan), more: BAD_REQUEST. The stretch from or to
 # there isn't checked: about a body's length (Tron 0.72 m) with some room, twice the default (callers ask 0.3 to 0.5)
 MAX_OUTSIDE_ASKED = 1.0
@@ -625,8 +629,8 @@ class OsNode(base.MowbitePlannerNode):
                                                         time.monotonic()), response, 'planning the transit')
 
     def _on_cut_plan(self, request, response):
-        return self._answered(lambda: self._transit.run(core.MOWER, self._cut_plan, request, response), response,
-                              'cutting the plan')
+        return self._answered(lambda: self._transit.run(core.MOWER, self._cut_plan, request, response,
+                                                        time.monotonic()), response, 'cutting the plan')
 
     def _answered(self, call, response, what: str):
         """call()'s answer, INTERNAL where it raises (outside the search too: the map's rings, the conversions), so
@@ -639,8 +643,9 @@ class OsNode(base.MowbitePlannerNode):
             self.get_logger().error(response.message)
             return response
 
-    def _cut_plan(self, request, response):
-        """~/cut_plan's answer (transit_route.cut_plan): each way it checks gets transit_search_limit s."""
+    def _cut_plan(self, request, response, began: float):
+        """~/cut_plan's answer (transit_route.cut_plan), began: when the request was taken; its ways together get
+        transit_search_limit s from there, CUT_LIMIT s at most (Master 14.12.)."""
         def no(code: str, why: str, log=self.get_logger().warning):
             response.success, response.code, response.message = False, code, why
             log(why)
@@ -675,11 +680,11 @@ class OsNode(base.MowbitePlannerNode):
         temporary = [base.xy(poly) for poly in request.temporary_obstacles]
         passing = [base.xy(poly) for poly in request.temporary_passing]
         limit = self.search_limit()
+        limit = limit if 0.0 < limit < CUT_LIMIT else CUT_LIMIT
         bodies, margins = self.of_the_map(drivable, obstacles, cfg, said)
 
         def way(a, b, passing=()):
-            began = time.monotonic()
-            with stoppable(lambda: 0.0 < limit <= time.monotonic() - began):
+            with stoppable(lambda: limit <= time.monotonic() - began):
                 return plan_transit(a, b, drivable, obstacles, cfg, 0.0, max_outside, margins=margins,
                                     temporary=temporary, passing=passing, **({'bodies': bodies} if bodies else {}))
         try:
@@ -688,7 +693,8 @@ class OsNode(base.MowbitePlannerNode):
             cut = cut_plan(start, poses, list(request.section_start), int(request.from_pose), temporary, cfg, way,
                            passing)
         except Stopped:
-            return no('SEARCH_LIMIT', f'cutting the plan failed: no way found in {limit:g} s (transit_search_limit)')
+            return no('SEARCH_LIMIT', f'cutting the plan failed: not done in {limit:g} s (transit_search_limit, '
+                                      f'{CUT_LIMIT:g} s at most)')
         except PlanningError as e:
             return no(base.code_of(e, CUT_CODES, 'BAD_REQUEST'), f'cutting the plan failed: {e}')
         except Exception as e:  # noqa: BLE001 - a broken geometry must not take the node down
