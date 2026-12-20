@@ -364,7 +364,7 @@ def _completed(area: _Area, plan: CoveragePlan) -> CoveragePlan:
     field = polygonal(_lanes_field(plan.cells, 2.0 * cfg.turn_radius, 0.5 * cfg.lane_spacing).intersection(
         plan.remaining)) if cfg.headland_turns and plan.cells else None
     poses, segments, done = complete(cfg, fp, transit, plan.robot_space, plan.transit_space, lawn, plan.poses,
-                                     plan.segments, field, _point(area.end), plan.recorded_loops)
+                                     plan.segments, field, _point(area.end))
     poses, segments = _turn_at(types.SimpleNamespace(body=fp.poses_fit), poses, segments)
     took = time.perf_counter() - t0
     stats = dict(plan.stats, mop_up=done, planning_time=plan.stats['planning_time'] + took,

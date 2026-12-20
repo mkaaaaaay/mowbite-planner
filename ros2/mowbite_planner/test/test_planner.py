@@ -1240,6 +1240,34 @@ def test_loop_further_in_round_a_bend(monkeypatch):
     assert loops[0] != were[0] and loops[1:] == were[1:]
 
 
+def test_loop_repair_at_short_places(monkeypatch):
+    """loopfit.fit_rings tries a loop further in where the body fit leaves LOOP_LEFT m of it out at a place (0.3 m
+    too) and keeps it where the path then leaves LOOP_GAIN m2 less unmowed (0.01 m2 too)."""
+    from mowbite_planner import loopfit
+    asked, back = [], []
+
+    def fit_body(route, poses, segments):
+        return poses, segments, {'places': [(1.0, 2.0, 0.4), (3.0, 4.0, 0.25)], 'left': 0, 'unchecked': [],
+                                 'spans': {}}
+
+    unmowed = {}
+    route = types.SimpleNamespace(segments=[], loop_side={}, loops_on=lambda ends: {}, loops_back=back.append,
+                                  loops_in=lambda places: asked.append(places) or {0: []})
+    monkeypatch.setattr(loopfit, '_fit_body', fit_body)
+    monkeypatch.setattr(loopfit, '_assemble', lambda segments: (['in'], []))
+    monkeypatch.setattr(loopfit, '_round_corners', lambda route, poses, segments: (poses, segments))
+    monkeypatch.setattr(loopfit, '_loop_ends', lambda *args: {})
+    monkeypatch.setattr(loopfit, '_unmowed', lambda route, poses, segments, free: types.SimpleNamespace(
+        area=unmowed[poses[0]]))
+    for gain, kept in ((0.02, True), (0.005, False)):
+        unmowed.update({'planned': 1.0, 'in': 1.0 - gain})
+        asked.clear()
+        back.clear()
+        _, (poses, _, _) = loopfit.fit_rings(route, (['planned'], []), None)
+        assert asked == [[(1.0, 2.0, 0.4)]]
+        assert (poses == ['in']) is kept and bool(back) is not kept
+
+
 def test_body_reaches_over_unmowed():
     """A lawn next to one not to mow (unmowed: a mowing area set so): the body may reach over the edge into it like into
     a navigation area, the centre keeps half the mower width off the line (the first loop, the turns, the ways round),
@@ -2955,9 +2983,9 @@ def test_track_mowed_slope():
 
 
 def test_mop_up():
-    """mop_up (on by default): what the path leaves unmowed mowed by moves the body fits, as detours from the loops and
-    drives back to where they left and from the end on (complete.py): less left unmowed than off, nothing sticking out,
-    no jump, the lanes and their turns where they were. stats['mop_up'] says how many and how much; off, None."""
+    """mop_up (on by default): what the path leaves unmowed mowed by moves the body fits, one after the other from the
+    path's end (complete.py): less left unmowed than off, nothing sticking out, no jump, the lanes and their turns where
+    they were. stats['mop_up'] says how many and how much; off, None."""
     cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.5))
     plain = plan_coverage(GARDEN, [TREE, BED], dataclasses.replace(cfg, mop_up=False), start=(1, 1, 0.0), end=(1, 1))
     mop = plan_coverage(GARDEN, [TREE, BED], cfg, start=(1, 1, 0.0), end=(1, 1))
@@ -2978,6 +3006,57 @@ def test_mop_up():
                 if s.kind in (LANE, TURN) and s.maneuver != 'mop_up']
 
     assert lanes(mop) == lanes(plain)
+
+
+def arc_steps(poses):
+    """How many steps between poses go on an arc: the heading changes and the way between them goes the mean way of the
+    two (a chord; a turn on the spot before a straight leg goes the first's way)."""
+    def on_arc(a, b):
+        turn = normalize_angle(b.yaw - a.yaw)
+        way = math.atan2(b.y - a.y, b.x - a.x)
+        return 1e-3 < abs(turn) and angle_diff(way, a.yaw + 0.5 * turn) < 1e-6
+    return sum(on_arc(a, b) for a, b in zip(poses, poses[1:]) if math.hypot(b.x - a.x, b.y - a.y) > 1e-6)
+
+
+def test_mop_up_strokes_alone(monkeypatch):
+    """mop_up's moves are strokes alone (strokes._alone): on and off along their line or on an arc to where the mower
+    turns any way, each also driven the other way along (_turned) and with legs turning on the spot (Move.others), the
+    one costing least taken. All of them one after the other from the path's end, nothing put in before it."""
+    from mowbite_planner import complete
+    built = []
+    real = complete.moves_for
+
+    def spy(*args):
+        got = real(*args)
+        built.extend(got[0])
+        return got
+    monkeypatch.setattr(complete, 'moves_for', spy)
+    cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.5))
+    plan = plan_coverage(GARDEN, [TREE, BED], cfg, start=(1, 1, 0.0), end=(1, 1))
+    first = min(k for k, s in enumerate(plan.segments) if s.maneuver == 'mop_up')
+    assert first > 0 and all(s.maneuver == 'mop_up' for s in plan.segments[first:])
+    assert plan.stats['mop_up']['at_end'] == plan.stats['mop_up']['passes'] > 0
+    assert any(arc_steps(m.poses) for m in built)
+    assert any(arc_steps(plan.poses[s.start:s.end + 1]) for s in plan.segments[first:] if s.kind != TRANSIT)
+
+    def heading(m):  # (the stroke's: in its middle)
+        return m.poses[len(m.poses) // 2].yaw
+    assert any(angle_diff(heading(o), heading(m)) > math.radians(170) for m in built for o in m.others)
+    assert any(len(m.others) == 2 for m in built)
+
+
+def test_mop_up_worth_its_way(monkeypatch):
+    """A mop_up move is taken where it mows complete.PER_M m2 of what's left for each m it takes, the way there
+    included: others stay (stays_m2 'cost'); without that rule more are taken, mowing more."""
+    from mowbite_planner import complete
+    lawn, trees = [(0, 0), (9, 0), (9, 3), (3, 3), (3, 8), (0, 8)], [circle(1.5, 6, 0.3, 12), circle(6, 1.5, 0.25, 12)]
+    cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.5))
+    plan = plan_coverage(lawn, trees, cfg, start=(0.5, 0.5, 0.0), end=(0.5, 0.5))
+    monkeypatch.setattr(complete, 'PER_M', 0.0)
+    every = plan_coverage(lawn, trees, cfg, start=(0.5, 0.5, 0.0), end=(0.5, 0.5))
+    mop, more = plan.stats['mop_up'], every.stats['mop_up']
+    assert mop['stays_m2'].get('cost', 0.0) > 0.02 and 'cost' not in more['stays_m2']
+    assert more['at_end'] > mop['at_end'] > 0 and more['area'] > mop['area'] + 0.02
 
 
 def test_margins_kept():

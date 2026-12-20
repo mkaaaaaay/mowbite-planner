@@ -102,8 +102,8 @@ TRACK_TURN = math.radians(8.0)
 # than LOOP_ROUND_GAP m apart one, LOOP_ROUND_TRIES tried at most for a stretch, _Route.loop_round: a sharp corner
 # where an edge meets a bed only fits further off it than the closest few hundred ways). Kept where the path then
 # leaves LOOP_GAIN m2 less unmowed
-LOOP_LEFT = 1.5
-LOOP_GAIN = 0.05
+LOOP_LEFT = 0.3
+LOOP_GAIN = 0.01
 LOOP_IN = (0.02, 0.1)
 LOOP_EASE = (0.5, 1.0, 2.0)
 LOOP_JOIN = 3
@@ -349,7 +349,7 @@ class PlannerConfig:
     # as planned
     body_fit: bool = True
     # with the body checked, what the path leaves unmowed mowed where the body fits and the ranking says it's worth it:
-    # short moves over it as detours from the loops and drives, the rest one after the other at the end (complete.py)
+    # short moves over it one after the other at the end, on arcs where they fit (complete.py)
     mop_up: bool = True
     # m, how far the blade's centre sits to the left of the mower's centre (negative: right). The loops go
     # round with the blade on their outer side, so it mows up to perimeter_offset while the body stays further

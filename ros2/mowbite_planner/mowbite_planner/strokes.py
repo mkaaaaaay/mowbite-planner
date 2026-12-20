@@ -1,5 +1,6 @@
-"""Moves over what a path leaves unmowed: straight in, a stroke over the piece and out, forwards, turning on the spot
-where the body fits there (the completion stage's moves, see complete.py)."""
+"""Moves over what a path leaves unmowed: a stroke over the piece, forwards, on and off it along its line or on an arc
+where the mower turns any way there, else straight in and out turning on the spot where the body fits there (the
+completion stage's moves, see complete.py)."""
 
 import dataclasses
 import math
@@ -12,7 +13,7 @@ from .config import TRACK_TURN, XY, PlannerConfig
 from .drive import Drive
 from .footprint import SPIN, Footprint, swung
 from .geometry import QUAD_SEGS, polygons
-from .maneuvers import join, same_position, sample_straight
+from .maneuvers import join, same_position, sample_arc, sample_straight
 from .mathutil import Pose2D, angle_diff, normalize_angle
 from .transit import TransitPlanner
 
@@ -40,6 +41,7 @@ SPOTS = (0.0, 0.5, 1.0)  # where along the stroke's part before (after) the piec
 BACK = (2, 4, 7, 11)  # or this many poses into the piece (mowing less of it)
 LEGS = 28  # legs tried to get on or off a stroke at most
 MOVE_MIN = 0.005  # m2 a move mows of what's left at least
+ARC = math.pi  # rad an arc onto a stroke or off it turns at most
 SLACK = 1e-3  # m, check_plan allows 2 mm
 
 # why a piece stays: no pose with the blade over it fits the body; no way forwards onto a stroke over it and off again
@@ -237,6 +239,7 @@ class Move:
     lines: numpy.ndarray  # the blade's way (Kit.lines)
     piece: int
     gain: float  # m2 of what was left it mowed when it was found
+    others: Sequence['Move'] = ()  # the same stroke the other way along, and with legs (turning on the spot)
 
     @property
     def first(self) -> Pose2D:
@@ -376,8 +379,102 @@ def _chords(kit: Kit, seeds: List[Pose2D]) -> List[List[Pose2D]]:
     return [b[:rb][::-1] + f[1:rf] for f, b, rf, rb in zip(on, back, runs[:len(seeds)], runs[len(seeds):])]
 
 
+class _Way(list):
+    twin: Optional['_Way'] = None  # the stroke the other way along
+    legs: Optional[List[Pose2D]] = None  # the stroke with legs, turning on the spot
+
+
+def _turned(kit: Kit, chord: List[Pose2D], k0: int, k1: int) -> Optional[List[Pose2D]]:
+    """The stroke the other way along, the blade on the same line, where the body fits that way."""
+    back = []
+    for p in reversed(chord):
+        yaw = normalize_angle(p.yaw + math.pi)
+        back.append(Pose2D(*kit.centre(*kit.blade(p.x, p.y, p.yaw), yaw), yaw))
+    j0, j1 = len(chord) - 1 - k1, len(chord) - 1 - k0
+    fit = kit.fit_along(back)
+    if not fit[j0:j1 + 1].all():
+        return None
+    lo, hi = j0, j1
+    while lo > 0 and fit[lo - 1]:
+        lo -= 1
+    while hi < len(back) - 1 and fit[hi + 1]:
+        hi += 1
+    return _alone(kit, back[lo:hi + 1], j0 - lo, j1 - lo, False)
+
+
+def _arc(kit: Kit, at: Pose2D, before: Pose2D, side: float, r: float, sign: float) -> Optional[List[Pose2D]]:
+    """An arc of r off the stroke at `at` (sign 1) or onto it there (-1), side 1 round to the left, as far as the first
+    pose where the mower turns any way; None where there's none or the body sticks out on it. before: the stroke's
+    pose next to at (the body's check from there on)."""
+    if sign > 0:
+        poses = sample_arc(at.x, at.y, at.yaw, r, side * ARC, kit.step)
+    else:  # (worked out backwards from at, the mower faces the other way on it)
+        back = sample_arc(at.x, at.y, normalize_angle(at.yaw + math.pi), r, -side * ARC, kit.step)
+        poses = [Pose2D(p.x, p.y, normalize_angle(p.yaw + math.pi)) for p in back]
+    xy = numpy.array([(p.x, p.y) for p in poses[1:]])
+    ok = kit.free_at(xy) & kit.turns_at(xy)
+    if not ok.any():
+        return None
+    leg = poses[:int(numpy.argmax(ok)) + 2]
+    way = [before] + leg if sign > 0 else leg[::-1] + [before]
+    if not kit.inside(way).all() or not kit.track.poses_fit(way):
+        return None
+    return leg[1:] if sign > 0 else leg[:0:-1]
+
+
+def _end_of(kit: Kit, chord: List[Pose2D], turns: numpy.ndarray, k0: int, k1: int,
+            sign: float) -> Tuple[Optional[List[Pose2D]], int]:
+    """Getting onto the stroke at or before pose k0 (sign -1) or off it at or after k0 (1) without turning on the spot,
+    k1 the piece's other end: (the arc there, the stroke pose it meets); no arc where the stroke's own line gets to
+    where the mower turns any way (turns, a pose's). (None, -1) where nothing fits."""
+    step = int(sign)
+    on = next((k for k in range(k0, len(chord) if step > 0 else -1, step) if turns[k]), None)
+    if on is not None:
+        return [], on
+    r = kit.cfg.turn_radius or 0.25
+    for s in _spots(k0, k1, 0 if sign < 0 else len(chord) - 1):
+        if not 0 < s < len(chord) - 1:
+            continue
+        for radius in (r, 0.5 * r):
+            got = [leg for leg in (_arc(kit, chord[s], chord[s - step], side, radius, sign) for side in (1.0, -1.0))
+                   if leg is not None]
+            if got:
+                return min(got, key=len), s
+    return None, -1
+
+
+def _alone(kit: Kit, chord: List[Pose2D], k0: int, k1: int, twin: bool = True) -> Optional[List[Pose2D]]:
+    """The stroke without turning on the spot, from where the mower turns any way to where it does: along its own line
+    where that gets there, else on an arc onto it and off it. twin: with the stroke the other way along (_turned)."""
+    xy = numpy.array([(p.x, p.y) for p in chord])
+    turns = kit.free_at(xy) & kit.turns_at(xy)
+    leg_in, s0 = _end_of(kit, chord, turns, k0, k1, -1.0)
+    if leg_in is None:
+        return None
+    leg_out, s1 = _end_of(kit, chord, turns, k1, max(k0, s0), 1.0)
+    if leg_out is None or s1 <= s0:
+        return None
+    way = _Way(join(leg_in, chord[s0:s1 + 1], leg_out))
+    if not kit.allowed(way):
+        return None
+    if twin:
+        way.twin = _turned(kit, chord, k0, k1)
+    return way
+
+
 def _build(kit: Kit, chord: List[Pose2D], k0: int, k1: int) -> Optional[List[Pose2D]]:
-    """The move along the chord mowing its poses k0..k1: in, the stroke, out."""
+    """The move along the chord mowing its poses k0..k1: the stroke alone (_alone), with the one with legs as the
+    other way to drive it; that one where there's none alone."""
+    way, legs = _alone(kit, chord, k0, k1), _legged(kit, chord, k0, k1)
+    if way is None:
+        return legs
+    way.legs = legs
+    return way
+
+
+def _legged(kit: Kit, chord: List[Pose2D], k0: int, k1: int) -> Optional[List[Pose2D]]:
+    """The move along the chord mowing its poses k0..k1: in on a leg, the stroke, out on a leg (turning on the spot
+    onto them)."""
     leg_in, s0 = _onto(kit, chord, k0, k1, -1.0)
     if leg_in is None:
         return None
@@ -428,5 +525,8 @@ def moves_for(kit: Kit, rest: Rest, k: int, tries: List[int]) -> Tuple[List[Move
         if way is None:
             return out, why
         lines = kit.lines(way)
-        out.append(Move(poses=way, lines=lines, piece=k, gain=sum(rest.take(lines).values())))
+        gain = sum(rest.take(lines).values())
+        others = [Move(poses=list(o), lines=kit.lines(o), piece=k, gain=gain)
+                  for o in (getattr(way, 'twin', None), getattr(way, 'legs', None)) if o is not None]
+        out.append(Move(poses=list(way), lines=lines, piece=k, gain=gain, others=others))
     return out, BUDGET
