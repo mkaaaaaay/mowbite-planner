@@ -44,11 +44,13 @@ The same input always gives exactly the same poses (on the same shapely and GEOS
 
 ## The node
 
-- **`~/plan_coverage`** (`PlanCoverage`): `boundary`, `obstacles`, `drivable_areas` (other lawns for drives
-  between parts), `overrides` (any parameter, this request only), optional fixed `angle`, `start_pose` (the path
-  starts on the loop next to it) and `end_point` (ends close to it). Answers the path, `section_start`, the angle,
-  lane spacing, length, a SHA-256 `fingerprint` and the segments (loop, lane, turn, transit); without a plan
-  `code` says why as a word (`NO_PLAN`, `BAD_REQUEST`, ... see the `.srv`), `message` is to show.
+- **`~/plan_coverage`** (`PlanCoverage`): `boundary`, `obstacles`, `drivable_areas` (other lawns for drives between
+  parts), `overrides` (this request only: the planner settings and contract.json's `plan_coverage_overrides`, not the
+  node's own `frame_id`, `publish_path`, `rpc`, `use_map`, `data_dir`, `keep_days`, `keep_mb`, `workers`), optional
+  fixed `angle`, `start_pose` (the path starts on the loop next to it) and `end_point` (ends close to it). Answers the
+  path, `section_start`, the angle, lane spacing, length, a SHA-256 `fingerprint` and the segments (loop, lane, turn,
+  transit); without a plan `code` says why as a word (`NO_PLAN`, `BAD_REQUEST`, ... see the `.srv`), `message` is to
+  show.
 - **`~/plan_from_parameters`** (`Trigger`): plans `boundary_polygon` and `obstacles` from the parameters, for trying
   things out.
 - **`~/coverage_path`** (`nav_msgs/Path`, transient local): every plan.

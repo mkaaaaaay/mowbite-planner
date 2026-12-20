@@ -118,6 +118,9 @@ SEGMENT_TYPES = {
 
 # name: (default, description, check, why it fails). Doubles are written with a decimal point, a YAML file
 # has to do the same (rclpy refuses an int for a double parameter)
+# the node's own parameters (how it runs, not what it plans): no request's to override, a request's overrides are
+# contract.json's plan_coverage_overrides and the planner's settings (Master 14.12.)
+RUNNING = ('frame_id', 'publish_path', 'rpc', 'use_map', 'data_dir', 'keep_days', 'keep_mb', 'workers')
 PARAMETERS = {
     'frame_id': ('map', 'frame of the polygons and of the path', lambda v: bool(v), 'must not be empty'),
     'mower_width': (0.22, 'cutting width [m]', lambda v: v > 0.0, 'must be > 0'),
@@ -824,6 +827,8 @@ class MowbitePlannerNode(Node):
             p = Parameter.from_parameter_msg(msg)
             if p.name not in PARAMETERS:
                 raise ValueError(f'no parameter {p.name!r}')
+            if p.name in RUNNING:
+                raise ValueError(f'{p.name} is the node\'s own parameter, no request\'s to set')
             default = PARAMETERS[p.name][0]
             declared = default if isinstance(default, Parameter.Type) else self.get_parameter(p.name).type_
             if p.type_ != declared:

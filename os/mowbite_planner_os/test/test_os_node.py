@@ -1200,7 +1200,9 @@ def test_every_plan_checked_once_more(make, planned, monkeypatch, tmp_path):
              if m.topic == 'mowbite/planner/progress']
     assert shown[-1]['error'] == no and not shown[-1]['running']
     # (use_map off, and what a mow left)
-    res = plan_area(node, overrides=[override('use_map', False)])
+    assert node.set_parameters([Parameter('use_map', value=False)])[0].successful
+    res = plan_area(node)
+    assert node.set_parameters([Parameter('use_map', value=True)])[0].successful
     assert not res.success and res.code == 'BODY_OUT' and res.message.startswith('the plan is not given out, ')
     assert not node.publishers['~/coverage_path'].published
     with pytest.raises(PlanningError, match='^the plan is not given out') as e:
@@ -1304,7 +1306,8 @@ def test_body_from_robot_geometry(make, planned, tmp_path):
     node_module.plan_coverage = where
     try:
         geometry(node, version=6, robot_width=0.5)
-        assert plan_area(node, overrides=[override('use_map', False)]).success and threads == ['planner worker'] and \
+        assert node.set_parameters([Parameter('use_map', value=False)])[0].successful
+        assert plan_area(node).success and threads == ['planner worker'] and \
             planned.config().robot_width == 0.5
     finally:
         node_module.plan_coverage = real

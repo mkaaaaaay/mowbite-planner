@@ -274,10 +274,15 @@ def test_plan_coverage_request_overrides(node):
     override('blade_height', 0.05), override('turn_radius', 1), override('fill_pattern', 'spiral'),
     override('mower_width', 6.0), override('turn_types', ['u_turn', 'zigzag']), override('angle_min_deg', math.inf),
     override('overlap', None), override('perimeter_passes', 256),
+    # (the node's own parameters, how it runs: no request's, Master 14.12.)
+    *[override(n, v) for n, v in (('frame_id', 'map'), ('publish_path', True), ('rpc', True), ('use_map', False),
+                                  ('data_dir', '/tmp'), ('keep_days', 3), ('keep_mb', 50), ('workers', 1))],
 ])
 def test_plan_coverage_bad_overrides(node, msg):
     res = call_plan_coverage(node, overrides=[override('turn_radius', 0.3), msg])
     assert not res.success and msg.name in res.message
+    if msg.name in node_module.RUNNING:
+        assert res.code == 'BAD_REQUEST' and "is the node's own parameter, no request's to set" in res.message
     if not REAL_ROS:
         assert node.publishers['~/coverage_path'].published == []
 
