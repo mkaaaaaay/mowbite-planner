@@ -149,7 +149,8 @@ PARAMETERS = {
                      lambda v: v in NARROW_PARTS, 'must be lanes or loops'),
     'headland_turns': (False, "clean stripes: in the lanes' field the path only runs straight along the lanes, the "
                        'drives and turns go along the headland the loops mow (across the field only straight where '
-                       'that way is more than twice as long or there is none)', None, ''),
+                       'that way is more than twice as long or there is none); mop_up only may turn on arcs in '
+                       'the field', None, ''),
     'headland_corners': ('rounded', 'with headland_turns and the body set: the drives along the headland rounded at '
                          'their corners where the body fits on an arc (into the field only where none fits out of it, '
                          '12 cm deep at most), or sharp: turning on the spot there', lambda v: v in HEADLAND_CORNERS,

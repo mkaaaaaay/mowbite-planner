@@ -276,7 +276,8 @@ class PlannerConfig:
     # field straight on from a lane's end, into it straight along the next lane), across it only straight (along a
     # lane's line where that's not much longer) where the headland's way is more than HEADLAND_DETOUR times as long or
     # there's none. U-turns between lanes far apart, detours, loops out and ways round the body keep out of it too.
-    # Where nothing does the way it takes without, stats['headland_turns'] and a warning saying where
+    # Where nothing does the way it takes without, stats['headland_turns'] and a warning saying where. mop_up's moves
+    # and drives only may turn on arcs in the field (mkay 20.12.)
     headland_turns: bool = False
     # with headland_turns and the body checked, the corners of the drives along the headland: 'rounded' (an arc where
     # one fits like at every corner of a drive, into the lanes' field only where none fits out of it and FIELD_ARC deep

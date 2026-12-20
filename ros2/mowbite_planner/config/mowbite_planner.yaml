@@ -68,7 +68,8 @@
     # fill_pattern concentric all the loops, a part in one go)
     narrow_parts: lanes
     # clean stripes: in the lanes' field the path only runs straight along the lanes, the drives and turns go along the
-    # headland the loops mow (across the field only straight where that way is more than twice as long or there's none)
+    # headland the loops mow (across the field only straight where that way is more than twice as long or there's none);
+    # mop_up only may turn on arcs in the field
     headland_turns: false
     # with headland_turns and the body set: the drives along the headland rounded at their corners where the body fits
     # on an arc (into the field only where none fits out of it, 12 cm deep at most), or sharp: turning on the spot there
