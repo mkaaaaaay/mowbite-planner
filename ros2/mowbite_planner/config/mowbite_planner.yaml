@@ -83,8 +83,8 @@
     edges: recorded
     # where the body would still stick out, the path goes another way there that fits (false: as planned)
     body_fit: true
-    # what the path leaves unmowed mowed where the body fits and it's worth it: short moves on detours and at the end
-    # (with the body set)
+    # what the path leaves unmowed mowed where the body fits and it's worth the way: short moves one after the other
+    # at the end (with the body set)
     mop_up: true
     # how far the body keeps off the outline's and the obstacles' real edges [m], everywhere
     edge_margin: 0.05
