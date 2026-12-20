@@ -245,6 +245,21 @@ def test_temporary_obstacles_and_cut_plan(make):
     assert (early.success, early.code) == (False, 'NOT_READY')
 
 
+@fake_only
+def test_inactive_area_no_plan(make):
+    """An area set inactive or not mowable isn't planned but as a preview: NO_PLAN with why, the job goes on with the
+    next area (mowbite_logic never asks for one, only after the map changed; BAD_REQUEST would pause the job)."""
+    node = make()
+    for props, why in (({'active': False}, 'area a: inactive'), ({'mowable': False}, 'area a: not mowable'),
+                       ({'mowable': False, 'mow_around': True}, 'area a: not mowable')):
+        send_map(node, the_map(**props))
+        got = plan_area(node)
+        assert (got.success, got.code, got.message) == (False, 'NO_PLAN', why)
+        assert plan_area(node, overrides=[override('preview', True)]).success
+    send_map(node, the_map(active=True, mowable=True))
+    assert plan_area(node).success
+
+
 def test_cut_plan_one_limit(make, monkeypatch):
     """~/cut_plan's ways together get transit_search_limit from when it took the request, CUT_LIMIT s at most (0 or
     more: that), SEARCH_LIMIT then with nothing of the cut (Master 14.12.: mowbite_logic waits 30 s for it)."""

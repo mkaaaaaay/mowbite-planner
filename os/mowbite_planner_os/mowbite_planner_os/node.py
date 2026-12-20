@@ -14,7 +14,8 @@ robot, the node mowbite_planner (executable mowbite_planner_os_node).
     follows; mowbite_map's no comes back with its code (-32001: the map changed meanwhile, nothing written).
     ~/plan_coverage with the map plans areas of it only:
     an outline of no area (to 1 mm) is refused with BAD_REQUEST (mowbite_logic asks by an area's outline; planned
-    without the map's areas to keep out of, margins and dock it'd be another plan), without a map as ever. Its plans are
+    without the map's areas to keep out of, margins and dock it'd be another plan), without a map as ever; an area set
+    inactive or not mowable with NO_PLAN ("area <id>: inactive", "... not mowable"; a preview planned). Its plans are
     kept till the job ends (JOB_COMPLETE, JOB_RESET on bridge/publish).
   - an area's recorded_body (the body it was recorded with, see mowbite_planner's mapfile.recorded_body): the plans and
     the ways (~/plan_transit, arrives) take where the body was while recording from that one, a ring of a request
@@ -491,6 +492,12 @@ class OsNode(base.MowbitePlannerNode):
         """mowbite_logic asks for an area of the map by its outline: one of no area (the map changed meanwhile, float32
         far off its origin) isn't planned without the map's areas to keep out of, margins and dock."""
         return 'the outline is no area of the map (to 1 mm): not planned (the map changed meanwhile?)'
+
+    def area_refused(self, area) -> str:
+        """An area set inactive or not mowable isn't planned but as a preview (mowbite_logic never asks for one: the
+        map changed meanwhile), NO_PLAN: the job goes on with the next area (Master, OS session 20.12.)."""
+        props = area.get('properties') if isinstance(area.get('properties'), dict) else {}
+        return 'inactive' if props.get('active') is False else 'not mowable' if props.get('mowable') is False else ''
 
     def replace_map(self, data: dict, based_on: Optional[str]):
         """data written with map/replace where map/json is still the text based_on (None: no check), then its new

@@ -77,7 +77,7 @@ import signal
 import sys
 import threading
 import time
-from typing import List, Optional, Sequence, Tuple
+from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 import rclpy
 from geometry_msgs.msg import PoseStamped
@@ -97,7 +97,8 @@ from .core import (AUTO_VALUES, HISTORY_DIR, LOG, METHOD_NOT_FOUND, MOWER, MOWER
                    PLAN_COVERAGE_OVERRIDES, REQUEST, PlannerCore)
 from .core import call as core_call
 from .export import ANSWER_TOO_BIG, fingerprint, too_big
-from .mapfile import AreaJob, _areas, _number, area_job, bodies_for, body_known, body_told, margins_for, match_area
+from .mapfile import AreaJob, _areas, _number, area_job, bodies_for, body_known, body_told, margins_for, match_area, \
+    mow_areas
 from .mathutil import Pose2D, quaternion_to_yaw, yaw_to_quaternion
 from .config import (ANGLE_STRATEGIES, COVERAGE_CODES, DRAWN_HARD, EDGES, FILL_PATTERNS, HEADLAND_CORNERS, LANE,
                      LANE_ORDERS, MAX_PASSES, MAX_RECORDED_MARGIN, NARROW_PARTS, PERIMETER, PERIMETER_DIRECTIONS,
@@ -756,6 +757,10 @@ class MowbitePlannerNode(Node):
         """Why ~/plan_coverage with the map doesn't plan an outline of no area of it ('' where it does: a preview)."""
         return ''
 
+    def area_refused(self, area: Mapping[str, Any]) -> str:
+        """Why ~/plan_coverage doesn't plan this mowing area of the map but as a preview ('' where it does)."""
+        return ''
+
     def given(self) -> dict:
         return {}
 
@@ -937,6 +942,9 @@ class MowbitePlannerNode(Node):
             else:
                 job = area_job(data, index)
                 where = f'area {job.area_id}'
+                why = '' if preview else self.area_refused(mow_areas(data)[index])
+                if why:
+                    raise PlanningError(why, word='NO_PLAN')
             reason = '' if preview else core.unusable()  # (a preview is never driven: whatever the map's state)
             if reason:
                 raise PlanningError(reason, word='NOT_READY')
