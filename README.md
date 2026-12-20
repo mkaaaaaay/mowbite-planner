@@ -37,14 +37,17 @@ planner.
 
 ## Install
 
-You need OpenMowerOS, with OpenMower on its `edge` version: the planner needs two changes that aren't in a release
-yet. Everything is done in Dockge. More details: [`ros1/README.md`](ros1/README.md#setup).
+You need OpenMowerOS, with OpenMower 1.5.0 or newer (or `edge`). Everything is done in Dockge. More details:
+[`ros1/README.md`](ros1/README.md#setup).
 
-1. **OpenMower on edge.** In OpenMower's `.env` set `VERSION="edge"` and restart OpenMower. It still uses its old
-   planner for now.
+1. **OpenMower on 1.5.0 or newer.** In OpenMower's `.env`, `VERSION` is `latest`, `1.5.0` or `edge`; after a change
+   restart OpenMower. It still uses its old planner for now.
 2. **Add the planner.** Make a new stack in Dockge (e.g. `mowbite-planner`), paste
-   [`ros1/compose.yaml`](ros1/compose.yaml) and deploy. The first start builds it on the mower, that takes a few
-   minutes. Wait until its log says `MowBite Planner answers`.
+   [`ros1/compose.yaml`](ros1/compose.yaml), and in the stack's `.env` the line `OPENMOWER_VERSION=` with the same
+   version as OpenMower's `VERSION` (e.g. `OPENMOWER_VERSION=1.5.0`; without it the planner is built on `latest`).
+   Deploy with the mower docked and idle. The first start builds it on the mower, that takes a few minutes. Wait until
+   its log says `MowBite Planner answers`; till step 3 it restarts now and then (it and OpenMower's planner push each
+   other out).
 3. **Switch OpenMower over.** Add `OM_PLANNER=external` to OpenMower's `.env` and restart OpenMower. Really in this
    order: otherwise OpenMower finds no planner and keeps restarting.
 4. **Tell it your mower's size.** Open `http://<mower>:8090`, under "Your mower": width, length to the front and to
