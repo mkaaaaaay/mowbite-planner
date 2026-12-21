@@ -872,7 +872,7 @@ def test_rpc_settings(planner):
     result, error = rpc('planner.settings')
     assert error is None and result['file'] == stored_file() and result['own_angle'] is False
     with open(os.path.join(HERE, '..', '..', '..', 'ros2', 'mowbite_planner', 'mowbite_planner', 'contract.json')) as f:
-        assert result['interface'] == json.load(f)['interface'] == 7  # (the one number, contract.json's)
+        assert result['interface'] == json.load(f)['interface'] == 8  # (the one number, contract.json's)
     s = result['settings']
     assert set(s) == set(core.PlannerConfig.names()) | {'planner', 'leftovers_auto', 'remote_planning'}
     assert s['leftovers_auto'] == {'value': False, 'default': False, 'stored': False, 'type': 'boolean',
@@ -1667,7 +1667,8 @@ def test_leftovers(planner):
     with open(os.path.join(folder, '1791377800_mown.jsonl'), 'w') as f:
         f.write(json.dumps({'type': 'new_segment', 'attributes': {'blades': False}, 'points': [[1.0, 5.0]]}) + '\n')
     os.utime(os.path.join(folder, '1791377699_mown.jsonl'), (1.0, 1.0))
-    assert 'most of the area' in rpc('planner.leftovers', {'file': '1791377800_mown.jsonl'})[0]['areas']['a']['message']
+    most = rpc('planner.leftovers', {'file': '1791377800_mown.jsonl'})[0]['areas']['a']
+    assert 'most of the area' in most['message'] and 0.0 <= most['mowed_pct'] < 50.0
     assert rpc('planner.leftovers')[0]['files'] == ['1791377699_mown.jsonl', '1791377800_mown.jsonl']
     result, error = rpc('planner.leftovers', {'job_id': 'mown'})
     assert error is None and result['file'] == '1791377800_mown.jsonl' and result['armed'] == 0.0
@@ -1676,6 +1677,7 @@ def test_leftovers(planner):
     assert 'stats' in a, a
     left = a['stats']['leftovers']
     assert a['left_m2'] > 1.0 and left['passes'] >= 3 and left['area'] > 0.6 * a['left_m2'] and a['duration']['min'] > 0
+    assert 50.0 < a['mowed_pct'] < 100.0 and round(a['mowed_pct'], 1) == a['mowed_pct']  # (interface 8)
     assert a['paths'] and {s['maneuver'] for path in a['paths'] for s in path['segments']} == {'leftover'}
     whole = len(poses(planner.handle(request())))  # (not armed: the plan as ever)
     assert whole > 5 * sum(path['poses'] for path in a['paths'])
@@ -1750,7 +1752,7 @@ def test_leftovers_skip_lanes(planner):
         f.write(json.dumps({'type': 'new_segment', 'attributes': {'blades': True}, 'points': []}) + '\n')
         f.write(json.dumps({'type': 'append_points', 'points': [p[:2] for p in full['poses']]}) + '\n')
     a = rpc('planner.leftovers', {'job_id': 'edges'})[0]['areas']['a']
-    assert a['reason'] == 'nothing_left' and a['left_m2'] < 1.0, a
+    assert a['reason'] == 'nothing_left' and a['left_m2'] < 1.0 and a['mowed_pct'] > 95.0, a
 
 
 def test_leftovers_auto(planner, monkeypatch):

@@ -538,7 +538,8 @@ def asked_id():
 
 def interface():
     """contract.json's interface (in the package beside this file): what an app asks planner.settings for before
-    it sends what only a planner from that number on knows (6: planner.leftovers arm false, 7: drive strip)."""
+    it sends what only a planner from that number on knows (6: planner.leftovers arm false, 7: drive strip, 8:
+    planner.leftovers' mowed_pct)."""
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'contract.json')) as f:
         return int(json.load(f)['interface'])
 
@@ -1460,12 +1461,14 @@ class PlannerCore:
             unfilled = fill_field(cfg, keep[-1].lane_region)
             lawn = keep[-1].free_space if unfilled is None else keep[-1].free_space.difference(unfilled)
             left = sum(p.area for p in polygons(lawn.difference(mowed)) if p.area >= LEFT_PIECE)
+            # (% of the area the blade went over on that mow, every bit of it, down to 0.1: 100 only all of it)
+            pct = math.floor(1000.0 * lawn.intersection(mowed).area / lawn.area) / 10.0 if lawn.area > 0 else 0.0
             got = []
             if left > LEFT_MOST * lawn.area:
                 # (not that mow's leftovers: it never mowed this area, or hardly, say it skipped it. Armed it gets no
                 # paths either, the leftovers' job mows leftovers only)
-                out[i] = {'area_id': i, 'paths': [], 'left_m2': round(left, 3), 'reason': 'most_left', 'message':
-                          'most of the area is left (%.1f of %.1f m2): left out, mow it on its own' % (
+                out[i] = {'area_id': i, 'paths': [], 'left_m2': round(left, 3), 'mowed_pct': pct, 'reason': 'most_left',
+                          'message': 'most of the area is left (%.1f of %.1f m2): left out, mow it on its own' % (
                               left, lawn.area)}
                 plans[i] = None
                 continue
@@ -1477,7 +1480,7 @@ class PlannerCore:
                 result = {'area_id': i, 'paths': [], 'reason': 'nothing_left', 'message': str(e)}
             except PlanningError as e:
                 result = {'area_id': i, 'paths': [], 'message': str(e)}
-            result['left_m2'] = round(left, 3)
+            result['left_m2'], result['mowed_pct'] = round(left, 3), pct
             out[i], plans[i] = result, got[-1] if got else None
         if params.get('arm'):
             with self.set_lock, self.lock:

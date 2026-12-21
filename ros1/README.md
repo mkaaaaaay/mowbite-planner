@@ -111,7 +111,7 @@ set `overlap`, but never wider than the blade (the plan's warnings say so then):
 | `planner.area.set` | `{"area_id": ..., "settings": {"turn_radius": 0.3, ...}}` an area's own settings (`null`: back to all areas'), `{"area_id": ..., "margin": 0.2}` an obstacle's own gap (`null`: gone), written into OpenMower's map (`map.replace`) |
 | `planner.plan` | a plan like the app's preview, plus segments, stats, warnings and how long mowing it takes (`duration`, gets better with every finished mow); `report: true` adds a check (unmowed bits, their outlines in `left` to draw them, where the body would stick out) |
 | `planner.drive` | how close the body really got to the edges on a mow (from OpenMower's position history), also logged after every mow |
-| `planner.leftovers` | what a mow really left (from its track) and the passes over it; with `arm: true` the next start of the mower only mows those, `arm: false` takes that back |
+| `planner.leftovers` | what a mow really left (from its track: `left_m2`, and `mowed_pct`, the % of the area the blade went over) and the passes over it; with `arm: true` the next start of the mower only mows those, `arm: false` takes that back |
 | `planner.simulate` | a plan driven by a simulated mower (OpenMower's controller and mower_logic, the errors of a real one with RTK): what it would leave, where the body would get into the margins, how long it takes; `model` picks `realistic` (the default), `ideal` or `omsim`, `track: true` adds its track and events, `playback: 1` where the mower really was every second (to play it back); one at a time |
 | `planner.simulate.status` | how far the running simulation got (`phase`, `fraction`, `elapsed_s`) |
 | `planner.simulate.cancel` | ends the running simulation |
