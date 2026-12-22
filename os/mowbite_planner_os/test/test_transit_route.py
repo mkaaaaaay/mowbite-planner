@@ -17,7 +17,7 @@ from mowbite_planner.footprint import SPIN, Footprint  # noqa: E402
 from mowbite_planner.mathutil import Pose2D, angle_diff, normalize_angle  # noqa: E402
 from mowbite_planner.planner import plan_coverage  # noqa: E402
 from mowbite_planner.space import _body_space  # noqa: E402
-from mowbite_planner_os import transit_route  # noqa: E402
+from mowbite_planner_os import easing, transit_route  # noqa: E402
 from mowbite_planner_os.transit_route import plan_transit  # noqa: E402
 
 # Airseekers Tron (mowerBody.ts, not measured yet): its nose swings ~56 cm out turning on the spot
@@ -753,12 +753,22 @@ def test_without_body():
     assert min(tree.distance(Point(p.x, p.y)) for p in t.poses) >= 0.11 - 1e-6
 
 
-def test_by_the_edge_no_way_past_the_margins():
+def test_by_the_edge_no_way_past_the_margins(no_easing):
     # a pose by the edge where the body doesn't keep edge_margin (the Tron's): no way, no second try with less (mkay
     # 10.11.)
     cfg = dict(perimeter_passes=3, turn_radius=0.44, robot_front=0.60, robot_rear=0.12, blade_ahead=0.23)
     with pytest.raises(PlanningError, match='^no way arrives at the goal|^the goal |^the body sticks out'):
         transit((3.0, 1.5, 0.0), (2.458, 0.11, 0.0), cfg, areas=[LAWN], max_outside=0.3)
+
+
+def test_by_the_edge_eased():
+    # (the same: eased along the line, the body where it was while recording it, mkay 22.12.; max_outside 0: not)
+    cfg = dict(perimeter_passes=3, turn_radius=0.44, robot_front=0.60, robot_rear=0.12, blade_ahead=0.23)
+    start, goal = (6.0, 3.0, 0.0), (4.5, 0.04, 0.0)
+    t = transit(start, goal, cfg, areas=[LAWN], obstacles=(), max_outside=0.3)
+    assert any('eased onto' in w for w in t.warnings)
+    with pytest.raises(PlanningError):
+        transit(start, goal, cfg, areas=[LAWN], obstacles=(), max_outside=0.0)
 
 
 def test_from_and_to_the_poses_of_a_plan():
@@ -798,6 +808,12 @@ def sticks_out(area, corners, p, yaw):
     return max(area.distance(Point(p.x + c * x - s * y, p.y + s * x + c * y)) for x, y in corners)
 
 
+@pytest.fixture
+def no_easing(monkeypatch):
+    """Only the ways off a start tested here, none eased off its loop (_eased, the last one tried)."""
+    monkeypatch.setattr(transit_route, 'eased', lambda *args: iter(()))
+
+
 def first_stretch(body, at, poses, far):
     """The body turning at the start into the first pose's heading, then along poses, far m."""
     turned = normalize_angle(poses[0].yaw - at[2])
@@ -812,7 +828,7 @@ def first_stretch(body, at, poses, far):
 
 @pytest.mark.parametrize('lawn', [[(0, 0), (10, 0), (10, 7), (7, 7)],
                                   [(0, 0), (9, 0), (9, 4), (4.5, 4), (4.5, 8), (0, 8)]], ids=['sharp', 'inner corner'])
-def test_turned_away_all_along_the_recorded_loop(lawn):
+def test_turned_away_all_along_the_recorded_loop(lawn, no_easing):
     """With turn_off a way home from all of the recorded loop, and from nearly anywhere a little beside it, checked from
     the start on. Where none leaves without it, turned away the body is at most AWAY_DEPTH (or as far as at the start)
     out of where it was while the edges were recorded, AWAY_OUT more out of the area than at the start."""
@@ -1006,7 +1022,7 @@ def drive_on(on, at=ON_AT, box=ON_BOX, cfg=None, **kw):
                         turn_off=True, drive_on=on, **kw)
 
 
-def test_driven_on_along_the_poses_to_mow_next():
+def test_driven_on_along_the_poses_to_mow_next(no_easing):
     """Where no way leaves the start, turned away neither, the way goes on along drive_on first, to where one does;
     without any as before. From a start beside the line too: the offset gone after ON_BLEND m, the body all along it
     in the recording room, clear of the obstacle, ON_OUT out of the area at most, the centre no further than at start.
@@ -1043,7 +1059,7 @@ def test_driven_on_along_the_poses_to_mow_next():
     assert ways[0].poses == ways[1].poses and ways[1].drive_on == 0
 
 
-def test_not_driven_on_along_unusable_poses():
+def test_not_driven_on_along_unusable_poses(no_easing):
     """The poses aren't relied on: the first one behind, too far away, beside or facing another way: not driven on.
     Before one too far on, behind the one before or turning on the spot the way ends. Too many or no numbers:
     BAD_REQUEST, whether they're needed or not. Never more than ON_MAX."""
@@ -1133,7 +1149,7 @@ def test_turned_after_driving_on_no_further_out(monkeypatch):
 
 
 @pytest.mark.parametrize('kind', ['temporary', 'to pass', 'drawn'])
-def test_driven_on_not_into_obstacles(kind):
+def test_driven_on_not_into_obstacles(kind, no_easing):
     """Driven on, the body keeps out of temporary obstacles (the whole of one to pass) and obstacle_margin off the
     map's, one so thin that it lies between two poses too: none lets it past one on its way there."""
     cfg = PlannerConfig(**AWAY_CFG)
@@ -1188,7 +1204,7 @@ def test_driving_on_checks_tight_arcs_turning():
     assert transit_route._fits_along(free, c, d) and not transit_route._fits_along(thin, c, d)
 
 
-def test_driving_on_out_of_time(monkeypatch):
+def test_driving_on_out_of_time(monkeypatch, no_easing):
     """No time left driving on: the first answer (no way leaves the start), not SEARCH_LIMIT; at most ON_TRIES ways on
     are looked for."""
     first = []
@@ -1406,3 +1422,101 @@ def test_drawn_obstacle_wide_as_recorded():
     start, goal = (3.0, 1.0, 0.0), (7.0, 5.0, math.pi / 2)
     drawn = transit(start, goal, bodies=((TREE, 'centre'),))
     assert drawn.length == pytest.approx(transit(start, goal).length, abs=0.1)
+
+
+# a robot in the middle of the outermost loop, 3 cm in from the line (MowBite OS' recorded_loop_margin)
+LOOP = dict(TRON, robot_front=0.6, robot_rear=0.12, turn_radius=0.44)
+ON_LOOP = [((6.0, 0.03, 0.0), 'bottom'), ((8.97, 3.0, math.pi / 2), 'right'), ((2.6, 0.03, 0.0), 'past a corner'),
+           ((3.0, 5.97, 0.0), 'the other way round')]
+
+
+@pytest.mark.parametrize('goal, where', ON_LOOP, ids=[w for _, w in ON_LOOP])
+def test_onto_a_loop_by_the_edge(goal, where):
+    """A goal in the middle of the outermost loop, facing along it: eased onto it from further in, the body where it was
+    while the line was recorded, no turn on the spot by the edge; with goal_straight as before."""
+    lawn = [(0.0, 0.0), (9.0, 0.0), (9.0, 6.0), (0.0, 6.0)]
+    cfg = PlannerConfig(**LOOP)
+    t = plan_transit((4.5, 3.0, 0.0), goal, [lawn], [], cfg, max_outside=0.3)
+    assert any('eased onto' in w for w in t.warnings) and t.goal_outside == 0.0
+    last = t.poses[-1]
+    assert (last.x, last.y, last.yaw) == pytest.approx(goal)
+    room = Footprint(transit_route.recording_room([lawn], [], cfg), cfg.body_outline)
+    assert room.bad_poses(t.poses) == []
+    assert all(math.hypot(t.poses[i].x - last.x, t.poses[i].y - last.y) > 1.4 for i in t.spins)
+    assert t.length == pytest.approx(path(t.poses)) and t.length < 14.0
+    with pytest.raises(PlanningError):
+        plan_transit((4.5, 3.0, 0.0), goal, [lawn], [], cfg, goal_straight=0.5, max_outside=0.3)
+
+
+def path(poses):
+    return sum(math.hypot(b.x - a.x, b.y - a.y) for a, b in zip(poses, poses[1:]))
+
+
+def test_eased():
+    """The ways along a loop: ending or starting at the pose, away from the edge at the other end; none for a pose
+    facing across the line or far off it."""
+    lawn, bed = [(0.0, 0.0), (12.0, 0.0), (12.0, 6.0), (0.0, 6.0)], [(4.0, 2.0), (8.0, 2.0), (8.0, 4.0), (4.0, 4.0)]
+    line = Polygon(lawn).exterior
+    for yaw in (0.0, math.pi):
+        for onto in (True, False):
+            at = Pose2D(6.0, 0.03, yaw)
+            ways = list(easing.eased(at, onto, [lawn], [], 0.1))
+            assert len(ways) >= 8
+            for w in ways:
+                assert w[-1 if onto else 0] == at
+                far = w[0 if onto else -1]
+                assert line.distance(Point(far.x, far.y)) > 0.15 and math.cos(far.yaw - yaw) > 0.7
+                assert (far.x < at.x) == (onto == (yaw == 0.0))
+                assert all(angle_diff(a.yaw, b.yaw) <= math.radians(10) + 1e-9 for a, b in zip(w, w[1:]))
+    by_bed = list(easing.eased(Pose2D(6.0, 1.9, 0.0), True, [lawn], [bed], 0.1))
+    assert by_bed and all(w[0].y < 1.8 for w in by_bed)
+    for at in (Pose2D(6.0, 0.03, 0.6), Pose2D(6.0, 1.0, 0.0)):
+        assert not list(easing.eased(at, True, [lawn], [], 0.1))
+
+
+def test_off_a_loop_by_the_edge():
+    """_eased the other way: where nothing else leaves the start (here: said so), off the loop along it, then on."""
+    lawn, cfg = [(0.0, 0.0), (9.0, 0.0), (9.0, 6.0), (0.0, 6.0)], PlannerConfig(**LOOP)
+    start, goal = (3.0, 0.03, 0.0), (4.5, 4.0)
+    asked = []
+
+    def way(at, to):
+        asked.append(at)
+        if at is start:
+            raise transit_route._NoWayOff('no way', word='START_OUTSIDE')
+        return plan_transit(at, to, [lawn], [], cfg, max_outside=0.3)
+    t = transit_route._eased(start, goal, [lawn], [], cfg, 0.0, (), (), (), way)
+    assert len(asked) == 2 and 'eased off' in t.warnings[0] and t.spins[:1] != [0]
+    assert (t.poses[0].x, t.poses[0].y) == start[:2] and (t.poses[-1].x, t.poses[-1].y) == pytest.approx(goal)
+    asked.clear()
+
+    def none(at, to):
+        asked.append(at)
+        raise PlanningError('no way', word='START_OUTSIDE')
+    with pytest.raises(PlanningError, match='no way'):
+        transit_route._eased(start, goal, [lawn], [], cfg, 0.0, (), (), (), none)
+    assert 2 < len(asked) <= 1 + transit_route.EASE_TRIES
+
+    def wrong(at, to):
+        raise PlanningError('bad', word='BAD_REQUEST')
+    with pytest.raises(PlanningError, match='bad'):
+        transit_route._eased(start, goal, [lawn], [], cfg, 0.0, (), (), (), wrong)
+
+
+@pytest.mark.parametrize('aside', [0.0, 0.3])
+def test_cut_back_onto_the_loop(aside):
+    """Something seen on the outermost loop (or 30 cm in from it), the robot right before it: the loop goes on a few m
+    behind it, not with the next loop only."""
+    lawn = [(0.0, 0.0), (16.0, 0.0), (16.0, 8.0), (0.0, 8.0)]
+    cfg = PlannerConfig(**LOOP)
+    poses = [Pose2D(0.1 * k, 0.03, 0.0) for k in range(20, 141)]
+    thing = Point(5.0, 0.03 + aside)
+    seen, smaller = ([tuple(c) for c in thing.buffer(r, 4).exterior.coords[:-1]] for r in (0.5, 0.25))
+    start = (3.85, 0.03, 0.0)
+    first = next(i for i, p in enumerate(poses) if p.x > start[0])
+
+    def way(a, b, passing=()):
+        return plan_transit(a, b, [lawn], [], cfg, max_outside=0.3, temporary=[seen], passing=passing, turn_off=True)
+    cut = transit_route.cut_plan(start, poses, [0], first, [seen], cfg, way, [smaller])
+    assert cut.pieces and cut.pieces[-1][1] == len(poses) - 1 and cut.left_out_from == len(poses)
+    assert poses[cut.pieces[-1][0]].x < 10.0

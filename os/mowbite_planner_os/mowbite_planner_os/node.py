@@ -692,8 +692,10 @@ class OsNode(base.MowbitePlannerNode):
 
         def way(a, b, passing=()):
             with stoppable(lambda: limit <= time.monotonic() - began):
+                # (turn_off as ~/plan_transit has it, which is asked for these ways then)
                 return plan_transit(a, b, drivable, obstacles, cfg, 0.0, max_outside, margins=margins,
-                                    temporary=temporary, passing=passing, **({'bodies': bodies} if bodies else {}))
+                                    temporary=temporary, passing=passing, turn_off=True,
+                                    **({'bodies': bodies} if bodies else {}))
         try:
             if not drivable:
                 raise PlanningError('no drivable area', word='BAD_REQUEST')

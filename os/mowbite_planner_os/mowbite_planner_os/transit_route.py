@@ -33,6 +33,8 @@ from mowbite_planner.progress import Stopped, check
 from mowbite_planner.space import _body_space, _check_coordinates, _narrow, drawn_ring, margins_of, recorded_space
 from mowbite_planner.transit import TransitPlanner
 
+from .easing import eased
+
 # m, the centre keeps this far off an obstacle drawn on a transit: two corners touching are no way through (the search
 # lets a mm pass)
 DRAWN_TOUCH = 0.005
@@ -50,7 +52,7 @@ PASS_IN = 1e-3
 # cut_plan: after a piece the next ones tried at most, no way getting to them, before the rest is left out
 CUT_TRIES = 4
 # cut_plan: m along a piece after poses left out where a way to it is tried, one after the other
-CUT_ENTRIES = (0.0, 0.2, 0.4, 0.7, 1.0, 1.5, 2.5)
+CUT_ENTRIES = (0.0, 0.2, 0.4, 0.7, 1.0, 1.5, 2.5, 4.0)
 # cut_plan: the ways tried at most (from and to which of CUT_ENTRIES) after poses left out, before the next piece
 CUT_PAIRS = 12
 # (m, rad): onto the line through the goal from that far beside it, or off the start's that far, on an S of two arcs
@@ -86,6 +88,11 @@ LEAST_TURN = math.radians(20.0)
 # straight on to where an arc of turn_radius by AWAY_ARC (rad) fits as ever, at most so many ways on from there tried
 AWAY_ARC = math.radians(45.0)
 AWAY_TRIES = 6
+# the ways tried at most to where one eased onto the goal's loop starts, or from where one eased off the start's ends:
+# the furthest off the edge first (30 cm or more: a way gets there nearly always, 20 cm: every second time)
+EASE_TRIES = 4
+# m, none from or to a place closer than this to one no way got to
+EASE_APART = 0.5
 # m further out of the drivable areas than at the start the body may get there: MowBite OS' follower refuses a turn on
 # the spot by more
 AWAY_OUT = 0.05
@@ -293,6 +300,20 @@ def recording_room(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Seq
     slack = [0.0 if cfg.edges == 'hard' or drawn_ring(bodies, o) == DRAWN_HARD else -RECORDED_SLACK for o in obstacles]
     room = _body_space(list(drivable), list(obstacles), slack, loose, bodies=bodies)[0]
     return polygonal(room.difference(union(temporary_polygons(temporary)))) if temporary else room
+
+
+def _recorded_rooms(drivable, obstacles, cfg: PlannerConfig, bodies, temporary,
+                    kept: Dict[Any, Any]) -> Tuple[Any, Any, Any, Any]:
+    """Once for a map (kept: _room's): where the body was while the edges were recorded (recording_room; with the
+    obstacles, without), the obstacles and temporary ones, the obstacles but the temporary ones."""
+    if 'recorded' not in kept:
+        seen = temporary_polygons(temporary)
+        mapped = union([clean_polygon(o) for o in obstacles])
+        kept['recorded'] = (
+            recording_room(drivable, obstacles, cfg, bodies, temporary),
+            recording_room(drivable, [], cfg, bodies),
+            union([mapped] + seen), polygonal(mapped.difference(union(seen))) if seen else mapped)
+    return kept['recorded']
 
 
 def loose_room(edges: Any, room: Any, off: Any, deep: float) -> Any:
@@ -857,21 +878,107 @@ def plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Sequen
                  drive_on: Sequence[Sequence[float]] = ()) -> Transit:
     """_getting_off (see there), and where no way leaves the start (_NoWayOff), turned away there neither: driven on
     along drive_on first, the poses ((x, y, yaw)) the robot mows next (see _driven_on; only as far as it may: the
-    planner knows of no bumper hit), the first error where that doesn't help."""
+    planner knows of no bumper hit), the first error where that doesn't help. Where all of that gets nowhere and the
+    start or the goal lies in the middle of a loop along an edge: eased off it or onto it (_eased; max_outside 0:
+    not)."""
     on = checked_on(drive_on)
     passing_polygons(temporary, passing)  # (checked before anything takes them)
     given = (drivable, obstacles, config, goal_straight, max_outside, bodies, margins, temporary)
+
+    def way(at: Sequence[float], to: Sequence[float]) -> Transit:
+        if at is not start:  # (eased off the start)
+            return _plan_transit(at, to, *given)
+        try:
+            return _getting_off(at, to, *given, passing, turn_off)
+        except _NoWayOff as e:
+            if not on:
+                raise
+            first = e
+        got = _driven_on(at, drivable, obstacles, config, max_outside, bodies, margins, temporary, on,
+                         lambda a: _plan_transit(a, to, *given))
+        if got is None:
+            raise first
+        return got
+    if not max_outside > 0:  # (nowhere closer to an edge than the margins)
+        return way(start, goal)
+    return _eased(start, goal, drivable, obstacles, config, goal_straight, bodies, margins, temporary, way)
+
+
+def _eased(start: Sequence[float], goal: Sequence[float], drivable, obstacles, config: Optional[PlannerConfig],
+           goal_straight: float, bodies, margins, temporary, way) -> Transit:
+    """way(start, goal), and where there's none: eased onto the loop along an edge the goal is on, off the one the start
+    is on (easing.eased), the body where it was while the edges were recorded as on the ways of leave_edge, from or to
+    where it fits as ever, EASE_TRIES ways at most; said. The first error where that doesn't help either or the time for
+    it is up (Stopped)."""
     try:
-        return _getting_off(start, goal, *given, passing, turn_off)
-    except _NoWayOff as e:
-        if not on:
+        return way(start, goal)
+    except PlanningError as e:
+        if e.word not in ('', 'NO_WAY', 'START_OUTSIDE', 'GOAL_OUTSIDE'):
             raise
         first = e
-    got = _driven_on(start, drivable, obstacles, config, max_outside, bodies, margins, temporary, on,
-                     lambda at: _plan_transit(at, goal, *given))
-    if got is None:
+    cfg = _turning(config or PlannerConfig())
+    space, fits, kept = _room(drivable, obstacles, cfg, bodies, margins, temporary)
+    if fits is None:
         raise first
-    return got
+    left = [EASE_TRIES]
+
+    def ways(at: Sequence[float], onto: bool) -> List[List[Pose2D]]:
+        p = Pose2D(float(at[0]), float(at[1]), normalize_angle(float(at[2])))
+        room, edges, off, _ = _recorded_rooms(drivable, obstacles, cfg, bodies, temporary, kept)
+        deep = _depth(edges, fits.body(p.x, p.y, p.yaw))
+        if deep > START_DEPTH:
+            return []
+        loose, centre = Footprint(loose_room(edges, room, off, deep), fits.corners), None
+        out: List[Tuple[float, int, List[Pose2D]]] = []
+        for poses in eased(p, onto, drivable, obstacles, cfg.waypoint_spacing):
+            check()  # (a planning stopped from outside ends here, progress.stoppable)
+            q = poses[0 if onto else -1]
+            if not (space.covers(Point(q.x, q.y)) and fits.fits_pose(q.x, q.y, q.yaw) and loose.all_fit(poses)):
+                continue
+            centre = centre or off_drawn((p.x, p.y), _drawn(obstacles, bodies, cfg, kept))
+            if all(centre((a.x, a.y), (b.x, b.y)) for a, b in zip(poses, poses[1:])):
+                aside = abs((q.x - p.x) * math.sin(p.yaw) - (q.y - p.y) * math.cos(p.yaw))
+                out.append((round(aside, 1), len(poses), poses))
+        return [poses for _, _, poses in sorted(out, key=lambda o: (-o[0], o[1]))]
+
+    def get(at: Sequence[float], to: Sequence[float], off: bool, onto: bool) -> Transit:
+        try:
+            if at is start and to is goal:
+                raise first
+            left[0] -= 1
+            return way(at, to)
+        except PlanningError as e:
+            if e.word not in ('', 'NO_WAY', 'START_OUTSIDE', 'GOAL_OUTSIDE'):
+                raise
+            here, vain = isinstance(e, _NoWayOff) or e.word == 'START_OUTSIDE', []
+            for poses in ways(at if here else to, not here) if (off if here else onto) else ():
+                if left[0] <= 0:
+                    break
+                q = poses[-1 if here else 0]
+                if any(math.hypot(q.x - v.x, q.y - v.y) < EASE_APART for v in vain):
+                    continue
+                try:
+                    rest = get((q.x, q.y, q.yaw), to, False, onto) if here else get(at, (q.x, q.y, q.yaw), off, False)
+                except PlanningError as err:
+                    if err.word not in ('', 'NO_WAY', 'START_OUTSIDE', 'GOAL_OUTSIDE'):
+                        raise
+                    vain.append(q)
+                    continue
+                if (rest.start_outside if here else rest.goal_outside) > 0:
+                    continue
+                whole = (join(poses, rest.poses) if here else join(rest.poses, poses)) if rest.poses else poses
+                spins = [i for i in range(1, len(whole)) if angle_diff(whole[i].yaw, whole[i - 1].yaw) > SPIN]
+                if angle_diff(whole[0].yaw, float(at[2])) > SPIN:
+                    spins.insert(0, 0)
+                said = f'the {"start" if here else "goal"} lies on a loop along an edge, eased ' \
+                    f'{"off" if here else "onto"} it over {path_length(poses):.2f} m'
+                return dataclasses.replace(rest, poses=whole, length=path_length(whole), spins=spins,
+                                           warnings=[said, *rest.warnings])
+            raise
+    try:
+        return get(start, goal, True, len(goal) > 2 and goal[2] is not None and goal_straight <= 0)
+    except (Stopped, PlanningError):
+        raise first from None
 
 
 def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Sequence[Sequence[Sequence[float]]],
@@ -956,16 +1063,7 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
         return math.hypot(q.x - p[0], q.y - p[1]), math.atan2(q.y - p[1], q.x - p[0])
 
     def recorded() -> Tuple[Any, Any, Any, Any]:
-        # where the body was while the edges were recorded (with the obstacles, without), the obstacles and temporary
-        # ones, the obstacles but the temporary ones
-        if 'recorded' not in planners:
-            seen = temporary_polygons(temporary)
-            mapped = union([clean_polygon(o) for o in obstacles])
-            planners['recorded'] = (
-                recording_room(drivable, obstacles, cfg, bodies, temporary),
-                recording_room(drivable, [], cfg, bodies),
-                union([mapped] + seen), polygonal(mapped.difference(union(seen))) if seen else mapped)
-        return planners['recorded']
+        return _recorded_rooms(drivable, obstacles, cfg, bodies, temporary, planners)
 
     def by_the_edge(at: Pose2D, goal: bool) -> Tuple[Optional[List[Pose2D]], str]:
         # where the body doesn't fit at a start or goal (at), the way out of there (leave_edge; to the goal mirrored: at
