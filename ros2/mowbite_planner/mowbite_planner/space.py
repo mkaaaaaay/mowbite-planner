@@ -6,7 +6,7 @@ import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from shapely import wkb
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import clip_by_rect, nearest_points
 
 from .config import (_BODY_SPACE, _BODY_SPACES, _KEPT_LOCK, DRAWN_CENTRE, DRAWN_HARD, DRAWN_LOOP, LARGER,
@@ -30,6 +30,12 @@ EDGE_STEP = 0.03
 # line is taken off (smaller than the body is wide: it can't have been driven round with the body in it) was drawn: its
 # line is its real edge, the body keeps its margin off all of it (_body_space)
 DRAWN = 1e-4
+# an obstacle drawn as the centre track: a part of it narrower than the body is a hard line too (_narrow), where it
+# reaches further than this many half widths of the body from where the body's middle would have room in it: a corner
+# (none of 60 degrees or more), and what sticks out of an edge (a post on a house, 6 cm out with a body 0.47 m wide)
+NARROW_CORNER, NARROW_STUB = 2.0, 1.25
+# m2 round that part, from as wide as the body to its tip, that aren't the obstacle's: more and it sticks out of an edge
+STUB = 3e-3
 
 
 def _check_coordinates(what: str, points: Sequence[Sequence[float]]) -> None:
@@ -136,6 +142,29 @@ def _bands(rings, corners_of, own: Tuple[XY, ...]):
     return out_rings, out_bodies
 
 
+def _narrow(w, side: float):
+    """The parts of an obstacle drawn as the centre track (w) narrower than a body reaching side to either side, a wall
+    on a house, a hedge between two beds: nobody drove round those with the body in them, their line is their real edge
+    (none of w where it's that wide everywhere, but for its corners, see NARROW_CORNER)."""
+    wide = list(polygons(inset(w, side)))
+    if not wide:
+        return w
+    middle, grown = union(wide), [p.buffer(side, QUAD_SEGS) for p in wide]
+    narrow = []
+    for p in polygons(w.difference(union(grown))):
+        if len(grown) > 1 and sum(p.distance(g) < ON_EDGE for g in grown) > 1:
+            narrow.append(p)  # (between two wide parts all of it: what's left out by either would be a way through)
+            continue
+        tip = max((Point(q) for q in p.exterior.coords), key=middle.distance)
+        if middle.distance(tip) <= NARROW_STUB * side:
+            continue
+        there = nearest_points(middle, tip)[0].buffer(side, QUAD_SEGS)
+        stub = union([p, there]).convex_hull.difference(w).area > STUB
+        narrow.append(p.difference(middle.buffer((NARROW_STUB if stub else NARROW_CORNER) * side, QUAD_SEGS)))
+    narrow = polygonal(union(narrow))
+    return narrow if narrow.area >= DRAWN else Polygon()
+
+
 def _walls(boundary, away_from: List[Sequence[Sequence[float]]], cfg: PlannerConfig,
            bodies) -> Tuple[float, List[float]]:
     """m the loops keep further off the outline, and off each obstacle or area to keep out of, recorded with a narrower
@@ -162,8 +191,9 @@ def _body_space(outlines: List[Sequence[Sequence[float]]], away_from: List[Seque
     DRAWN, its line), edge_margin and each one's margin off that. bodies ((ring, corners), ...): the body a ring was
     recorded with where it's another (the map's recorded_body), the Footprint's is this one's; DRAWN_HARD in place of
     the corners: the ring's line is its edge (as with hard edges, no other's band taken off an obstacle drawn so),
-    DRAWN_CENTRE, DRAWN_LOOP: the body was where this one's would be with its centre on the line either way. The last
-    ones worked out are kept (_BODY_SPACES), the last one of this thread with its Footprint (_BODY_SPACE), the plan gets
+    DRAWN_CENTRE, DRAWN_LOOP: the body was where this one's would be with its centre on the line either way (off an
+    obstacle drawn so its own band only, and none off its parts narrower than the body: _narrow). The last ones worked
+    out are kept (_BODY_SPACES), the last one of this thread with its Footprint (_BODY_SPACE), the plan gets
     a copy."""
     outlines, away_from = ([[(float(p[0]), float(p[1])) for p in ring] for ring in rings]
                            for rings in (outlines, away_from))
@@ -182,13 +212,21 @@ def _body_space(outlines: List[Sequence[Sequence[float]]], away_from: List[Seque
         if space is None:
             outer = union([joined([clean_polygon(o) for o in outlines])] +
                           ([] if hard else [_driven(*_bands(outlines, out_bodies, cfg.body_outline))]))
-            band = None if hard else _driven(*_bands(away_from, away_bodies, cfg.body_outline))
+            # (a ring drawn: nobody drove there, its band is off that obstacle only, not off another)
+            driven = [(ring, c) for ring, c in zip(away_from, away_bodies) if not isinstance(c, str)]
+            band = None if hard else _driven([ring for ring, _ in driven], [c for _, c in driven])
+            side = max(abs(y) for _, y in cfg.body_outline)
             inner = []
-            for w, corners in zip(away_from, away_bodies):
-                w = clean_polygon(w)
-                rest = w if band is None or corners == DRAWN_HARD else w.difference(band)
-                inner.append(rest if rest.area >= DRAWN else w)
-            space = subtract(inset(outer, cfg.edge_margin), [inset(w, -m) for w, m in zip(inner, margin_of)]).wkb
+            for ring, corners, m in zip(away_from, away_bodies, margin_of):
+                w = rest = clean_polygon(ring)
+                if corners in (DRAWN_CENTRE, DRAWN_LOOP):
+                    rest = w.difference(_driven(*_bands([ring], [corners], cfg.body_outline)))
+                    # (a hard line's parts: never less than its own, whatever slack m is)
+                    inner.append(inset(_narrow(w, side) if rest.area >= DRAWN else w, -max(0.0, m)))
+                elif band is not None and corners != DRAWN_HARD:
+                    rest = w.difference(band)
+                inner.append(inset(rest if rest.area >= DRAWN else w, -m))
+            space = subtract(inset(outer, cfg.edge_margin), inner).wkb
             _keep(_BODY_SPACES, shared, space)
         space = wkb.loads(space)
         found = _BODY_SPACE.last = ((key, cfg.spin_margin, blade and blade.key), space,

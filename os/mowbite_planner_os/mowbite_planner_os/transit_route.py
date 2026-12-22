@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points
+from shapely.prepared import prep
 
 from mowbite_planner.config import DRAWN_HARD, RECORDED_SLACK, XY, PlannerConfig, PlanningError
 from mowbite_planner.drive import Drive
@@ -29,9 +30,12 @@ from mowbite_planner.maneuvers import (closest_on_polyline, dubins, join, path_l
 from mowbite_planner.mathutil import Pose2D, angle_diff, normalize_angle
 from mowbite_planner.planner import _turning
 from mowbite_planner.progress import Stopped, check
-from mowbite_planner.space import _body_space, _check_coordinates, drawn_ring, margins_of, recorded_space
+from mowbite_planner.space import _body_space, _check_coordinates, _narrow, drawn_ring, margins_of, recorded_space
 from mowbite_planner.transit import TransitPlanner
 
+# m, the centre keeps this far off an obstacle drawn on a transit: two corners touching are no way through (the search
+# lets a mm pass)
+DRAWN_TOUCH = 0.005
 # m, how far the start or the goal may lie outside of where the body fits by default
 MAX_OUTSIDE = 0.5
 # m the body may reach into a temporary obstacle at the goal and on the stretch to it outside of where it fits, that
@@ -189,13 +193,52 @@ def passing_polygons(temporary: Sequence[Sequence[Sequence[float]]],
     return polys, inner
 
 
+def drawn_union(obstacles, bodies) -> Any:
+    """The obstacles drawn (bodies), not driven round."""
+    return union([clean_polygon(o) for o in obstacles if drawn_ring(bodies, o)])
+
+
+def _anywhere(a: Sequence[float], b: Sequence[float]) -> bool:
+    """off_drawn's without any drawn."""
+    return True
+
+
+def _drawn(obstacles, bodies, cfg: PlannerConfig, kept: Dict[Any, Any]) -> Tuple[Any, List[Any]]:
+    """What off_drawn takes, once for a map (kept: _room's): drawn_union, and what the centre never goes through however
+    deep it is in them: the parts narrower than the body (space._narrow), and where two touch (DRAWN_TOUCH off each)."""
+    if 'drawn' not in kept:
+        drawn, side = drawn_union(obstacles, bodies), max((abs(y) for _, y in cfg.body_outline), default=0.0)
+        thin = [p.buffer(-1e-3, QUAD_SEGS) for o in obstacles if drawn_ring(bodies, o)
+                for p in polygons(_narrow(clean_polygon(o), side))] if side else []
+        parts = [p.buffer(DRAWN_TOUCH, QUAD_SEGS) for p in polygons(drawn)]
+        thin += [p for i, a in enumerate(parts) for b in parts[i + 1:] if a.intersects(b)
+                 for p in polygons(a.intersection(b))]
+        kept['drawn'] = drawn, [p for p in thin if not p.is_empty]
+    return kept['drawn']
+
+
+def off_drawn(at: Sequence[float], drawn: Tuple[Any, List[Any]]):
+    """Whether the centre goes straight from a to b (x, y first) no deeper into the obstacles drawn (_drawn) than it is
+    in them at at, nor through a narrow part of one (by its root neither, that deep in there) or where two touch: on the
+    way off an edge the body may be in them as far as its band, where two of them meet all along the seam."""
+    whole, thin = drawn
+    if whole.is_empty:
+        return _anywhere
+    p = Point(at[0], at[1])
+    deep = whole.boundary.distance(p) if whole.contains(p) else 0.0
+    off = [t.buffer(deep, QUAD_SEGS) if t.distance(p) > deep else t for t in thin if t.distance(p) > 0.0]
+    kept = prep(union([whole.buffer(-deep - 1e-3, QUAD_SEGS)] + off))
+    return lambda a, b: not kept.intersects(LineString([a[:2], b[:2]]) if a[:2] != b[:2] else Point(a[:2]))
+
+
 def centre_space(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Sequence[Sequence[Sequence[float]]],
                  cfg: PlannerConfig, bodies=(), margins: Sequence[Optional[float]] = (),
                  temporary: Sequence[Sequence[Sequence[float]]] = ()) -> Tuple[Any, Optional[Footprint]]:
     """Where the mower's centre may go on a transit (cfg as plan_transit takes it): with the body set where it fits
-    sideways driving straight (and its Footprint there, see plan_transit), without it half the mower_width off the
-    obstacles (and None). margins: each obstacle's own (None: obstacle_margin); temporary: temporary obstacles, hard
-    lines with no margin (taken off the map's body space as it's kept). Raises PlanningError where that's nowhere."""
+    sideways driving straight, not in one drawn (and its Footprint there, see plan_transit), without it half the
+    mower_width off the obstacles (and None). margins: each obstacle's own (None: obstacle_margin); temporary: temporary
+    obstacles, hard lines with no margin (taken off the map's body space as it's kept). Raises PlanningError where
+    that's nowhere."""
     areas = joined([clean_polygon(d) for d in drivable])
     if areas.is_empty:
         raise PlanningError('no drivable areas', word='BAD_REQUEST')
@@ -207,6 +250,11 @@ def centre_space(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Seque
             body_space = polygonal(body_space.difference(union(temporary_polygons(temporary))))
             footprint = Footprint(body_space, footprint.corners, footprint.spin_margin)
         space = polygonal(inset(body_space, footprint.half).intersection(areas))
+        # (never in an obstacle drawn, also where the body may reach into it, the nose at a corner inwards; nor through
+        # where two of them only touch)
+        off = drawn_union(obstacles, bodies).buffer(DRAWN_TOUCH, QUAD_SEGS)
+        if space.intersection(off).area > 1e-9:
+            space = polygonal(space.difference(off))
     else:
         blocked = union([clean_polygon(o) for o in obstacles] + temporary_polygons(temporary))
         keep = max(cfg.centre_offset, 0.5 * cfg.mower_width)
@@ -318,7 +366,8 @@ def _into(space: Any, inside: Any, deep: float) -> Any:
 
 
 def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Sequence[XY]], max_outside: float,
-               step: float, edges: Any = None, off: Any = None, inside: Any = None) -> Tuple[Optional[List[Pose2D]], str]:
+               step: float, edges: Any = None, off: Any = None, inside: Any = None,
+               centre=_anywhere) -> Tuple[Optional[List[Pose2D]], str]:
     """(the poses from at to where the body fits as ever, clear: the last one, ''), or (None, why not): for a start
     closer to an edge than its margins, the body staying where it was while the edges were recorded (room; past the
     areas' edges at most as deep out of it as at at, START_DEPTH at most, never into an obstacle or a temporary one:
@@ -328,7 +377,8 @@ def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Se
     to at (the way at faces along it, as far beside it as at), ALONG m at most, from each of its points so. fits:
     the body's Footprint of the ways (room no matter, its corners). inside (the obstacles, a start's): where the body
     is in one further than room has, it may be that deep in the ones it's in all along (_into), no deeper; turning only
-    where that's START_INTO at most, else straight on only, START_DEEP at most."""
+    where that's START_INTO at most, else straight on only, START_DEEP at most. centre: where the centre may go
+    straight from one point to another (off_drawn)."""
     body, edges = fits.body(at.x, at.y, at.yaw), room if edges is None else edges
     deep = _depth(edges, body)
     if deep > START_DEPTH:
@@ -365,7 +415,7 @@ def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Se
             last = None  # (the furthest place it fits as ever, max_outside at most: room to go on from there)
             for k in range(int(max_outside / step + 1e-9) + 1):
                 q = (x + k * step * math.cos(h), y + k * step * math.sin(h))
-                if not loose.fits_pose(q[0], q[1], h):
+                if not loose.fits_pose(q[0], q[1], h) or not centre((x, y), q):
                     break
                 if clear(q, h):
                     last = k, q
@@ -417,7 +467,7 @@ def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Se
             break
         d = math.atan2(to[1] - here.y, to[0] - here.x)
         leg = sample_straight(here.x, here.y, to[0], to[1], d, step)
-        if not (turned(here.x, here.y, here.yaw, d) and loose.all_fit(leg) and
+        if not (centre((here.x, here.y), to) and turned(here.x, here.y, here.yaw, d) and loose.all_fit(leg) and
                 turned(to[0], to[1], d, h)):
             return None, f'no way out fits ({went:.2f} m along the line it stands by the body would stick out)'
         poses = join(poses, leg)
@@ -502,10 +552,10 @@ def _away_room(start: Sequence[float], drivable, obstacles, cfg: PlannerConfig, 
 
 
 def _turns_off(start: Sequence[float], room: Footprint, fits: Footprint, space: Any, radius: float, far: float,
-               step: float):
+               step: float, centre=_anywhere):
     """The ways off a start no way leaves (see AWAY_ARC), the least turn first: on the spot, then straight on, far m at
-    most, the body in room all along, each to the first place it fits as ever (fits, the centre in space) and an arc of
-    radius away does too."""
+    most, the body in room and the centre where it may go (off_drawn) all along, each to the first place it fits as ever
+    (fits, the centre in space) and an arc of radius away does too."""
     x, y, yaw = float(start[0]), float(start[1]), normalize_angle(float(start[2]))
     given = 0
     for h in _headings(yaw)[1:]:
@@ -514,7 +564,8 @@ def _turns_off(start: Sequence[float], room: Footprint, fits: Footprint, space: 
             continue
         for k in range(int(far / step + 1e-9) + 1):
             q = (x + k * step * math.cos(h), y + k * step * math.sin(h))
-            if not room.space.covers(union([room.body(x, y, h), room.body(q[0], q[1], h)]).convex_hull):
+            if not room.space.covers(union([room.body(x, y, h), room.body(q[0], q[1], h)]).convex_hull) or \
+                    not centre((x, y), q):
                 break
             if space.covers(Point(q)) and fits.fits_pose(q[0], q[1], h) and any(
                     fits.all_fit(sample_arc(q[0], q[1], h, radius, side * AWAY_ARC, step)) for side in (1.0, -1.0)):
@@ -560,7 +611,8 @@ def _off_start(start: Sequence[float], drivable, obstacles, config: Optional[Pla
         if room is None:
             return None
         yaw = normalize_angle(float(start[2]))
-        for off in _turns_off(start, room, fits, space, cfg.turn_radius, max_outside, cfg.waypoint_spacing):
+        for off in _turns_off(start, room, fits, space, cfg.turn_radius, max_outside, cfg.waypoint_spacing,
+                              off_drawn(start, _drawn(obstacles, bodies, cfg, kept))):
             q = off[-1]
             try:
                 rest = way((q.x, q.y, q.yaw))
@@ -646,17 +698,18 @@ def _fits_along(room: Footprint, a: Pose2D, b: Pose2D) -> bool:
 
 
 def _ways_on(start: Pose2D, on: Sequence[Pose2D], room: Footprint, fits: Footprint, space: Any, areas: Any,
-             radius: float, far: float, step: float):
-    """The ways on from start along on (_along) in room, the centre no further out of areas than at start, (the way,
-    its last pose along on, m to there): to each place, ON_STEP apart, it fits as ever (fits, the centre in space) and
-    an arc of radius away does too, or turned away there in room, AWAY_OUT further out of areas at most (the first of
-    _turns_off)."""
+             radius: float, far: float, step: float, centre=_anywhere):
+    """The ways on from start along on (_along) in room, the centre no further out of areas than at start and where it
+    may go (off_drawn), (the way, its last pose along on, m to there): to each place, ON_STEP apart, it fits as ever
+    (fits, the centre in space) and an arc of radius away does too, or turned away there in room, AWAY_OUT further out
+    of areas at most (the first of _turns_off)."""
     out = areas.distance(Point(start.x, start.y)) + 1e-6
     poses, length, looked = _along(start, on), 0.0, 0.0
     for i in range(1, len(poses)):
         check()  # (a planning stopped from outside ends here, progress.stoppable)
         q = poses[i]
-        if areas.distance(Point(q.x, q.y)) > out or not _fits_along(room, poses[i - 1], q):
+        if areas.distance(Point(q.x, q.y)) > out or not _fits_along(room, poses[i - 1], q) or \
+                not centre((poses[i - 1].x, poses[i - 1].y), (q.x, q.y)):
             return
         length += math.hypot(q.x - poses[i - 1].x, q.y - poses[i - 1].y)
         if length - looked < ON_STEP - 1e-6:
@@ -670,7 +723,7 @@ def _ways_on(start: Pose2D, on: Sequence[Pose2D], room: Footprint, fits: Footpri
             there = _sticks_out(areas, room.body(q.x, q.y, poses[i - 1].yaw))
             by = Footprint(polygonal(room.space.intersection(areas.buffer(there + AWAY_OUT - 2e-3, QUAD_SEGS))),
                            room.corners)
-            for off in _turns_off((q.x, q.y, poses[i - 1].yaw), by, fits, space, radius, far, step):
+            for off in _turns_off((q.x, q.y, poses[i - 1].yaw), by, fits, space, radius, far, step, centre):
                 yield join(poses[:i + 1], off), i, length
                 break
 
@@ -687,7 +740,8 @@ def _driven_on(start: Sequence[float], drivable, obstacles, config: Optional[Pla
                                                     kept, on=True)
         if room is None:
             return None
-        found = _ways_on(at, on, room, fits, space, kept['away'][3], cfg.turn_radius, max_outside, cfg.waypoint_spacing)
+        found = _ways_on(at, on, room, fits, space, kept['away'][3], cfg.turn_radius, max_outside, cfg.waypoint_spacing,
+                         off_drawn(start, _drawn(obstacles, bodies, cfg, kept)))
         for _, (first, last, length) in zip(range(ON_TRIES), found):
             q = first[-1]
             try:
@@ -712,7 +766,7 @@ def _driven_on(start: Sequence[float], drivable, obstacles, config: Optional[Pla
 
 
 def _turned_away(start: Sequence[float], passing: Any, fits: Footprint, space: Any, max_outside: float,
-                 step: float):
+                 step: float, centre=_anywhere):
     """The ways out of a start boxed in by temporary obstacles (see plan_transit's passing), one after the other:
     turning on the spot there (OUT_STEP apart, the closest to its heading first, SPIN_TRIES at most), then straight on,
     max_outside m at most, the body out of passing's room all along (a Footprint), to the first place it fits (fits,
@@ -727,7 +781,7 @@ def _turned_away(start: Sequence[float], passing: Any, fits: Footprint, space: A
             continue
         for k in range(int(max_outside / step + 1e-9) + 1):
             q = (x + k * step * math.cos(h), y + k * step * math.sin(h))
-            if not passing.fits_pose(q[0], q[1], h):
+            if not passing.fits_pose(q[0], q[1], h) or not centre((x, y), q):
                 break
             if space.covers(Point(q)) and fits.fits_pose(q[0], q[1], h):
                 on = sample_straight(x, y, q[0], q[1], h, step) if k else [Pose2D(x, y, h)]
@@ -760,14 +814,15 @@ def _getting_off(start: Sequence[float], goal: Sequence[float], drivable: Sequen
             raise
         first = e
     cfg = _turning(config or PlannerConfig())
-    space, fits, _ = _room(drivable, obstacles, cfg, bodies, margins, temporary)
+    space, fits, kept = _room(drivable, obstacles, cfg, bodies, margins, temporary)
     x, y, yaw = float(start[0]), float(start[1]), normalize_angle(float(start[2]))
     if fits is None or fits.fits_turn(x, y, yaw, yaw + 0.99 * math.pi) or \
             fits.fits_turn(x, y, yaw, yaw - 0.99 * math.pi):
         raise first
     _, by = centre_space(drivable, obstacles, cfg, bodies, margins, passing)  # (once: the kept room stays)
     step = cfg.waypoint_spacing
-    for out in _turned_away(start, by, fits, space, max_outside, step):
+    centre = off_drawn(start, _drawn(obstacles, bodies, cfg, kept))
+    for out in _turned_away(start, by, fits, space, max_outside, step, centre):
         q = out[-1]
         try:
             rest = _plan_transit((q.x, q.y, q.yaw), goal, drivable, obstacles, config, goal_straight, max_outside,
@@ -856,6 +911,7 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
     cfg = _turning(cfg)  # (as in plan_coverage)
     step = cfg.waypoint_spacing
     space, footprint, planners = _room(drivable, obstacles, cfg, bodies, margins, temporary)
+    drawn = _drawn(obstacles, bodies, cfg, planners) if footprint is not None else (Polygon(), [])
     warnings: List[str] = [] if footprint is not None else [cfg.no_body or '']
 
     def planner(clearance: float, edge: float = 0.0, cost: float = 0.0, off_edge: float = 0.0) -> TransitPlanner:
@@ -874,13 +930,16 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
 
     def first_clear(p: XY, yaw: float, sign: float) -> Optional[float]:
         # m from p (sign 1: ahead, -1: back) to the first place, waypoint_spacing apart, where the centre is in and the
-        # body fits facing yaw, None if there's none within max_outside; nor where the body before it reaches deeper
+        # body fits facing yaw, None if there's none within max_outside; nor where the centre before it gets deeper into
+        # an obstacle drawn than at p, nor where the body before it reaches deeper
         # into a temporary obstacle than at p from the start, SEEN_GOAL to the goal (seen_why says so)
         ux, uy = sign * math.cos(yaw), sign * math.sin(yaw)
-        most = None
+        most, centre = None, off_drawn(p, drawn)
         for k in range(int(max_outside / step + 1e-9) + 1):
             check()  # (a planning stopped from outside ends here, progress.stoppable)
             q = (p[0] + k * step * ux, p[1] + k * step * uy)
+            if not centre(p, q):
+                return None
             if clear(q, yaw):
                 return k * step
             if seen is not None:
@@ -927,7 +986,8 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
         def test(p: XY, yaw: float) -> bool:
             return transit.is_free([p]) and fits.fits_pose(p[0], p[1], yaw)
         rings = [[(float(p[0]), float(p[1])) for p in r] for r in list(drivable) + list(obstacles) + list(temporary)]
-        got, why = leave_edge(at, room, fits, test, rings, max_outside, step, edges, off, None if goal else inside)
+        got, why = leave_edge(at, room, fits, test, rings, max_outside, step, edges, off, None if goal else inside,
+                              off_drawn((at.x, at.y), drawn))
         if got is None:
             if why.startswith('the body is'):
                 return None, f'{why}, no way out is planned from there'

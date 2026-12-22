@@ -1308,3 +1308,101 @@ def test_turned_away_sweeps_clear_of_the_ones_to_pass():
             turn = normalize_angle(b - a)
             assert not any(fp.body(start[0], start[1], a + turn * k / 120).intersects(Polygon(tiny))
                            for k in range(121)), deg
+
+
+def _hedge(long):  # two beds, a hedge 0.2 m wide between them
+    a, b = 6 - long / 2, 6 + long / 2
+    return [[(a - 2, 3), (a, 3), (a, 3.9), (b, 3.9), (b, 3), (b + 2, 3),
+             (b + 2, 5), (b, 5), (b, 4.1), (a, 4.1), (a, 5), (a - 2, 5)]]
+
+
+def _walled(wide):  # a house with a wall
+    return [[(3, 3), (5, 3), (5, 4 - wide / 2), (8, 4 - wide / 2), (8, 4 + wide / 2), (5, 4 + wide / 2), (5, 5), (3, 5)]]
+
+
+def _lapped(over):  # a house and a terrace over each other
+    a, b = 6 - over / 2, 6 + over / 2
+    return [[(3, 2), (b, 2), (b, 6), (3, 6)], [(a, 2), (9, 2), (9, 6), (a, 6)]]
+
+
+@pytest.mark.parametrize('obstacles', [_walled(0.05), _walled(0.2), _walled(0.46), _lapped(0.0), _lapped(0.2),
+                                       _lapped(0.4), _hedge(0.2), _hedge(0.6), _hedge(2.0)])
+def test_drawn_obstacles_round_narrow_parts(obstacles):
+    """Obstacles drawn as the centre track: no way through a part narrower than the body nor where two lie over each
+    other, about as far round as with hard lines; the centre in none of them, also where the body's nose may reach
+    into one (a corner inwards)."""
+    lawn = [(0.0, 0.0), (12.0, 0.0), (12.0, 8.0), (0.0, 8.0)]
+    cfg = PlannerConfig(**TRON)
+    start, goal = (6.0, 1.0, math.pi / 2), (6.0, 7.0, math.pi / 2)
+    inside = unary_union([Polygon(o) for o in obstacles])
+
+    def way(edge, margin=None):
+        t = plan_transit(start, goal, [lawn], obstacles, cfg, bodies=tuple((o, edge) for o in obstacles),
+                         margins=[margin] * len(obstacles))
+        line = LineString([(p.x, p.y) for p in t.poses])
+        assert line.intersection(inside.buffer(-1e-6)).length == 0.0
+        return t.length
+    hard = way('hard')
+    assert hard > 6.5 and hard - 1.3 < way('centre') < hard + 0.1
+    assert way('centre', 0.0) > 6.5
+    for margin in (0.0, 0.1):
+        space, _ = transit_route.centre_space([lawn], obstacles, cfg, tuple((o, 'centre') for o in obstacles),
+                                              [margin] * len(obstacles))
+        assert space.intersection(inside).area < 1e-9
+
+
+@pytest.mark.parametrize('obstacles, start, goal, margin, max_outside', [
+    # a corner inwards of two lying 5 cm over each other, the nose along the seam
+    ([[(3, 4.1), (6.025, 4.1), (6.025, 6), (3, 6)], [(5.975, 2.1), (9, 2.1), (9, 5), (5.975, 5)]],
+     (6.055, 5.06, -math.pi / 2), (1.5, 1.0), None, 0.3),
+    # two touching corner on corner, and one outline crossing itself
+    ([[(3.5, 1.5), (6, 1.5), (6, 4), (3.5, 4)], [(6, 4), (8.5, 4), (8.5, 6.5), (6, 6.5)]],
+     (7.5, 2.5, 2.3), (4.5, 5.5, 2.3), 0.05, 0.3),
+    ([[(3.84, 1.92), (8.16, 6.08), (8.16, 1.92), (3.84, 6.08)]],
+     (6, 1.5, math.pi / 2), (6, 6.5, math.pi / 2), None, 0.3),
+    # the arm of an L, straight on over it from right by its corner
+    ([[(4, 3), (7, 3), (7, 3.8), (4.8, 3.8), (4.8, 5.5), (4, 5.5)]], (4.972, 3.919, 2.887), (1.2, 6.8), None, 1.0)])
+def test_drawn_obstacles_not_through(obstacles, start, goal, margin, max_outside):
+    """The centre stays out of obstacles drawn as the centre track on the ways off an edge too (by where the body was
+    while recording it could go along a seam), and doesn't go through where two only touch: round, or refused."""
+    lawn = [(0.0, 0.0), (12.0, 0.0), (12.0, 8.0), (0.0, 8.0)]
+    cfg = PlannerConfig(robot_width=0.47, robot_front=0.6, robot_rear=0.12, mower_width=0.22, turn_radius=0.44)
+    inside = unary_union([Polygon(o).buffer(0) for o in obstacles])
+    try:
+        t = plan_transit(start, goal, [lawn], obstacles, cfg, bodies=tuple((o, 'centre') for o in obstacles),
+                         margins=[margin] * len(obstacles), max_outside=max_outside, turn_off=True)
+    except PlanningError as e:
+        assert e.word == 'START_OUTSIDE'
+        return
+    line = LineString([(p.x, p.y) for p in t.poses])
+    assert line.intersection(inside.buffer(-1e-3)).length == 0.0 and t.length > 8.0
+
+
+def test_off_drawn():
+    """No deeper into one drawn than at the start; not through where two touch nor a narrow part however deep it is
+    there; away from a corner inwards; without any drawn everywhere."""
+    cfg = PlannerConfig(**TRON)
+
+    def off(at, obstacles, bodies):
+        return transit_route.off_drawn(at, transit_route._drawn(obstacles, bodies, cfg, {}))
+    a, b = [(0, 0), (1, 0), (1, 1), (0, 1)], [(1, 1), (2, 1), (2, 2), (1, 2)]
+    both = [a, b, TREE], ((a, 'centre'), (b, 'hard'))
+    at = off((1.5, 0.5), *both)
+    assert at((1.5, 0.5), (1.5, 0.95)) and at((1.0, 0.5), (1.0, 0.0)) and at((1.5, 0.5), (1.5, 0.5))
+    assert not at((1.5, 0.5), (0.5, 1.5)) and not at((1.5, 0.5), (0.9, 0.5)) and at((4, 3), (6, 3))
+    deep = off((0.95, 0.5), *both)
+    assert deep((0.95, 0.5), (1.5, 0.5)) and deep((0.95, 0.5), (0.95, 0.2)) and not deep((0.95, 0.5), (0.9, 0.5))
+    assert not off((0.75, 0.9988), *both)((0.75, 0.9988), (1.25, 0.9988))  # (by the corner they touch at)
+    hedge = _hedge(0.4)[0]
+    assert not off((5.76, 3.5), [hedge], ((hedge, 'centre'),))((5.76, 3.5), (5.9, 4.5))  # (0.04 in the bed, 0.2 thick)
+    corner = [(0, 0), (3, 0), (3, 1), (1, 1), (1, 3), (0, 3)]
+    for d in (0.0, 0.03, -0.003):
+        assert off((1 - d, 1 - d), [corner], ((corner, 'centre'),))((1 - d, 1 - d), (1.3, 1.3))
+    assert off((5, 3), [TREE], ())((5, 3), (6, 3))
+
+
+def test_drawn_obstacle_wide_as_recorded():
+    """One wide enough everywhere, drawn as the centre track: the ways as round one recorded."""
+    start, goal = (3.0, 1.0, 0.0), (7.0, 5.0, math.pi / 2)
+    drawn = transit(start, goal, bodies=((TREE, 'centre'),))
+    assert drawn.length == pytest.approx(transit(start, goal).length, abs=0.1)

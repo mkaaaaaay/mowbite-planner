@@ -1539,6 +1539,45 @@ def test_drawn_rings():
         assert not [w for w in none.warnings if 'recorded_loop' in w] and none.recorded_loops == ()
 
 
+WALLED = [(3, 2.5), (5, 2.5), (5, 3.4), (7, 3.4), (7, 3.6), (5, 3.6), (5, 4.5), (3, 4.5)]  # a house, a wall on it
+
+
+def test_narrow_parts_of_drawn_obstacles():
+    """An obstacle drawn as the centre track: a part narrower than the body is a hard line, the plan keeps its margin off
+    it, the wide rest as before; the band of one drawn isn't taken off another one, nor off one recorded."""
+    side = 0.2
+    for wide in (rect(0, 0, 2, 2), [(math.cos(a / 5), math.sin(a / 5)) for a in range(31)], rect(0, 0, 0.45, 3),
+                 [(0, 0), (3, 0), (4.15, 2), (1.15, 2)], WALLED[:3] + [(5.04, 3.4), (5.04, 3.6)] + WALLED[5:]):
+        assert space._narrow(Polygon(wide), side).is_empty
+    wall = Polygon(rect(5.25, 3.4, 7, 3.6))
+    assert wall.within(space._narrow(Polygon(WALLED), side).buffer(1e-6))
+    assert space._narrow(Polygon(WALLED), side).bounds[0] > 5.0
+    post = space._narrow(Polygon(WALLED[:3] + [(5.18, 3.4), (5.18, 3.6)] + WALLED[5:]), side)
+    assert Polygon(rect(5.08, 3.41, 5.17, 3.59)).within(post)
+    # (two beds, a hedge between, however short: from what's wide of either to it no body's width)
+    for long in (0.1, 0.3, 1.0):
+        beds = Polygon(rect(0, 0, 2, 2)).union(Polygon(rect(2, 0.9, 2 + long, 1.1))).union(
+            Polygon(rect(2 + long, 0, 4 + long, 2)))
+        hedge = space._narrow(beds, side)
+        assert all(hedge.distance(p) < 2 * side - 0.05 for p in polygons(beds.buffer(-side))) and not hedge.is_empty
+    cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.0, perimeter_passes=2))
+    lawn = rect(0, 0, 10, 7)
+    walled = plan_coverage(lawn, [WALLED], cfg, start=(1, 1, 0.0), bodies=((WALLED, 'centre'),))
+    assert walled.body_space.distance(wall) >= cfg.obstacle_margin - 1e-3
+    assert walled.body_space.intersection(Polygon(WALLED)).area > 0.5  # (the house's own band)
+    assert check_plan(walled)['body_out'] == []
+    # a house and a terrace, 0.3 m over each other: no way through where they meet
+    house, terrace = rect(2, 2, 5.15, 5), rect(4.85, 2, 8, 5)
+    both = plan_coverage(lawn, [house, terrace], cfg, start=(1, 1, 0.0),
+                         bodies=((house, 'centre'), (terrace, 'centre')))
+    assert both.body_space.intersection(Polygon(rect(4.5, 2.7, 5.5, 4.3))).area < 0.1 * 0.8 * 1.6
+    assert check_plan(both)['body_out'] == []
+    # one recorded keeps what's its own whatever is drawn by it
+    alone = plan_coverage(lawn, [house], cfg, start=(1, 1, 0.0)).body_space
+    beside = plan_coverage(lawn, [house, terrace], cfg, start=(1, 1, 0.0), bodies=((terrace, 'centre'),)).body_space
+    assert beside.difference(alone).area < 1e-9
+
+
 def test_slivers_between_drawn_areas():
     """Two drawn areas meant to meet, the zone's edge straight lines along the lawn's: the holes between them no wider
     than JOIN_GAP are theirs (the body may go over them, Tron 28.11.), a wider one, one of a single area and a gap
