@@ -3041,6 +3041,21 @@ def test_track_mowed_slope():
     assert track_mowed(down, 0.2, 0.3, 0.05, up=0.0).bounds == pytest.approx((2.2, -0.05, 5.4, 0.15))  # (left of up)
 
 
+@pytest.mark.parametrize('run, at, mowed', [
+    # OpenMower thins a straight lane out: a point 5.8 m on, a turn right after it or before it
+    ([(0, 0), (1, 0), (6.8, 0.05), (6.8, 0.3), (1, 0.3)], (3, 0), True),
+    ([(6, 0.3), (7, 0.3), (7, 0), (1.2, 0), (0, 0)], (3, 0), True),
+    # not driven: from a run's first point (the last one of the run before), off to the side, too far
+    ([(0, 0), (6, 0), (7, 0)], (3, 0), False),
+    ([(0, 0), (1, 0), (5, 3), (5, 4)], (3, 1.5), False),
+    ([(0, 0), (1, 0), (11.5, 0), (12.5, 0)], (6, 0), False)],
+    ids=['before a turn', 'after a turn', 'a run starts', 'to the side', 'too far'])
+def test_track_mowed_gaps(run, at, mowed):
+    """Points further apart than TRACK_GAP are a gap in the recording, unless the way goes straight on there."""
+    got = track_mowed([run], 0.2)
+    assert got.contains(Point(at)) == mowed and got.contains(Point(run[0])) and got.contains(Point(run[-1]))
+
+
 def test_mop_up():
     """mop_up (on by default): what the path leaves unmowed mowed by moves the body fits, one after the other from the
     path's end (complete.py): less left unmowed than off, nothing sticking out, no jump, the lanes and their turns where

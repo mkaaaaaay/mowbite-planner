@@ -31,8 +31,13 @@ FTC_SPEEDS = {'speed_fast': 0.4, 'speed_slow': 0.15, 'speed_fast_threshold': 1.0
               'speed_angular': 45.0, 'acceleration': 0.1}
 # rad, a heading jump bigger than this from one pose to the next is turning on the spot
 SPOT_TURN = math.radians(15.0)
-# m, track_mowed: two driven points further apart than this aren't joined (a gap in the recording, not a drive)
+# m, track_mowed: two driven points further apart than this aren't joined (a gap in the recording, not a drive), unless
+# one goes straight on to the other (OpenMower thins a straight way out to a point every 6 m now and then): within
+# TRACK_BEND (rad) of the way TRACK_ALONG m before or after, up to TRACK_FAR m
 TRACK_GAP = 4.0
+TRACK_FAR = 10.0
+TRACK_BEND = math.radians(10.0)
+TRACK_ALONG = 0.5
 
 
 def drive_time(poses: Sequence[Pose2D], speeds: Optional[Mapping[str, float]] = None) -> Dict[str, float]:
@@ -71,13 +76,26 @@ def drive_time(poses: Sequence[Pose2D], speeds: Optional[Mapping[str, float]] = 
     return {'s': s + spin, 'fast_m': fast_m, 'slow_m': slow_m, 'spin_s': spin}
 
 
+def _straight_on(pts: Sequence[Tuple[float, float]], i: int) -> bool:
+    """Whether the way from pts[i - 1] to pts[i], further apart than TRACK_GAP, was driven (see there). Not from a run's
+    first point: that's the last one of the run before, however far the mower went in between."""
+    a, b = pts[i - 1], pts[i]
+    if i < 2 or math.dist(a, b) > TRACK_FAR:
+        return False
+    before = next((p for p in reversed(pts[:i - 1]) if math.dist(p, a) >= TRACK_ALONG), a)
+    after = next((p for p in pts[i + 1:] if math.dist(p, b) >= TRACK_ALONG), b)
+    h = math.atan2(b[1] - a[1], b[0] - a[0])
+    return any(p != q and abs(math.remainder(math.atan2(q[1] - p[1], q[0] - p[0]) - h, 2.0 * math.pi)) <= TRACK_BEND
+               for p, q in ((before, a), (b, after)))
+
+
 def track_mowed(runs: Sequence[Sequence[Sequence[float]]], mower_width: float, blade_ahead: float = 0.0,
                 blade_offset: float = 0.0, up: Optional[float] = None):
     """Where the blade went on a mow: runs are the driven points [(x, y), ...] of the mower's centre with the blade
-    running (OpenMower's position_history, a point every 0.1 to 2 m), each facing the next; with up (drive slope: the
-    plan's angle) facing up the lanes all along them, turned round where it drives against that way. The blade's way
-    between two points TRACK_GAP apart at most (further: a gap in the recording), mower_width wide. A geometry, for
-    plan_coverage's mowed."""
+    running (a position_history's: OpenMower's a point every 0.1 m to 6 m straight on, MowBite OS' 2 m at most), each
+    facing the next; with up (drive slope: the plan's angle) facing up the lanes all along them, turned round where it
+    drives against that way. The blade's way between two points TRACK_GAP apart at most, or straight on (_straight_on;
+    else a gap in the recording), mower_width wide. A geometry, for plan_coverage's mowed."""
     half, strips = 0.5 * mower_width, []
     for run in runs:
         pts = [(float(p[0]), float(p[1])) for p in run]
@@ -91,8 +109,8 @@ def track_mowed(runs: Sequence[Sequence[Sequence[float]]], mower_width: float, b
             blade.append((x + blade_ahead * math.cos(h) - blade_offset * math.sin(h),
                           y + blade_ahead * math.sin(h) + blade_offset * math.cos(h)))
         line: List[Any] = []
-        for p in blade:
-            if line and math.hypot(p[0] - line[-1][0], p[1] - line[-1][1]) > TRACK_GAP:
+        for i, p in enumerate(blade):
+            if line and math.dist(p, line[-1]) > TRACK_GAP and not _straight_on(pts, i):
                 strips.append(line)
                 line = []
             line.append(p)
