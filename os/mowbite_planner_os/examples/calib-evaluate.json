@@ -2,7 +2,8 @@
  "request": {
   "method": "planner.calib.evaluate",
   "params": {
-   "path": "/userdata/mowbite/calibration/recordings/calib-20261104T010203Z.jsonl.gz"
+   "path": "/userdata/mowbite/calibration/recordings/calib-20261104T010203Z.jsonl.gz",
+   "limits": {"imu_roll": [-0.087, 0.087], "imu_pitch": [-0.087, 0.087]}
   },
   "id": "os/calibration/1"
  },

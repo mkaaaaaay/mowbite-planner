@@ -221,9 +221,10 @@ OPENMOWER_PROPS = {'angle': 'angle', 'perimeter_passes': 'outline_count',
 MAP_BACKUPS = 10
 # planner.log: the node's last log lines kept in memory
 LOG_LINES = 2000
-# run_calib: s an evaluation of a calibration may take at most, its niceness
+# run_calib: s an evaluation of a calibration may take at most, its niceness; the values whose limits may be given
 CALIB_EVALUATE = 1200.0
 CALIB_NICE = 10
+CALIB_LIMITED = ('imu_roll', 'imu_pitch')
 
 # where PlannerCore logs without an adapter's logging
 log = logging.getLogger('mowbite_planner')
@@ -2198,11 +2199,27 @@ def mowing_time(paths, ended=None):
     return sum(runs) if runs else None
 
 
-def run_calib(path, interim=False, timeout=CALIB_EVALUATE, cut=False):
+def calib_limits(given):
+    """The limits of a calibration's values as sent, checked: {name: [min, max]} of CALIB_LIMITED (the others left
+    out); PlanningError where one is no pair of numbers, the smaller first."""
+    if not isinstance(given, dict):
+        raise PlanningError('limits must be an object: {name: [min, max]}')
+    limits = {n: given[n] for n in CALIB_LIMITED if n in given}
+    for name, pair in limits.items():
+        if not isinstance(pair, list) or len(pair) != 2 or \
+                any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in pair) or \
+                not -math.inf < pair[0] < pair[1] < math.inf:
+            raise PlanningError('limits: %s must be [min, max], two numbers, min below max' % name)
+    return limits
+
+
+def run_calib(path, interim=False, timeout=CALIB_EVALUATE, cut=False, limits=None):
     """mowbite_planner.calib on the recording at path (or several, a list of paths: evaluated together) in a process of
-    its own (niced, timeout s at most; interim, cut: see calib.evaluate): its result, else {'error': why}."""
+    its own (niced, timeout s at most; interim, cut, limits (calib_limits'): see calib.evaluate): its result, else
+    {'error': why}."""
     command = [sys.executable, '-m', 'mowbite_planner.calib'] + (['--interim'] if interim else []) + \
-        (['--cut'] if cut else []) + (list(path) if isinstance(path, (list, tuple)) else [path])
+        (['--cut'] if cut else []) + (['--limits=' + json.dumps(limits)] if limits else []) + \
+        (list(path) if isinstance(path, (list, tuple)) else [path])
     if shutil.which('nice'):
         command = ['nice', '-n', str(CALIB_NICE)] + command
     roots = [os.path.dirname(p) for p in mowbite_planner.__path__ if os.path.exists(os.path.join(p, 'calib.py'))]

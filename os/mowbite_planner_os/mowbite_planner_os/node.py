@@ -97,8 +97,10 @@ robot, the node mowbite_planner (executable mowbite_planner_os_node).
     together (one mower's, calib.MAX_RECORDINGS at most, else -32602; those since its settings last changed, see
     mowbite_planner.calib), evaluated in a process of its own, CALIB_TIMEOUT s a recording at most: the whole
     mowbite-calib/1 object (mowbite_planner.calib); no recording there, one it can't read (one without its end line
-    too: its writer ended before it) or a timeout: -32603. On a thread of its own, the other methods go on.
-    Without calib_root not offered.
+    too: its writer ended before it) or a timeout: -32603. limits (optional) {imu_roll: [min, max], imu_pitch: [min,
+    max]}, rad: what these may be (absolute, not about the old value) in place of calib.VALUES', each on its own, other
+    names not looked at, no such pair: -32602. On a thread of its own, the other methods go on. Without calib_root not
+    offered.
   - role (planner): transit, a second instance for ~/plan_transit only (MowBite OS' heading home, masterplan 40 V2):
       - a name of its own (the launch's, not mowbite_planner: refused), its own log; one transit at a time, workers 0
       - not there: ~/plan_coverage, ~/plan_from_parameters, ~/coverage_path, the planner.* methods, bridge/rpc/*
@@ -873,10 +875,11 @@ class OsNode(base.MowbitePlannerNode):
             real.append(os.path.realpath(path))
             if os.path.commonpath([real[-1], top]) != top:
                 raise PlanningError(f'{"paths" if many else "path"} must lie under {root}')
+        limits = core.calib_limits(params['limits']) if 'limits' in params else None
         for path, got in zip(paths, real):
             if not os.path.isfile(got):
                 raise _internal(f'no recording at {path}')
-        result = core.run_calib(real if many else real[0], timeout=CALIB_TIMEOUT * len(real))
+        result = core.run_calib(real if many else real[0], timeout=CALIB_TIMEOUT * len(real), limits=limits)
         if 'error' in result:
             raise _internal(f'the calibration not evaluated: {result["error"]}')
         return result

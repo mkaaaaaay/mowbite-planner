@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, '..'), HERE]
 
 import calibsim  # noqa: E402
-from mowbite_planner import calib, calibfit, calibread, calibrecord  # noqa: E402
+from mowbite_planner import calib, calibfit, calibread, calibrecord, core  # noqa: E402
 from mowbite_planner.calib import CalibError, evaluate  # noqa: E402
 
 
@@ -379,6 +379,45 @@ def test_quality_and_limits():
     assert out['value'] == 0.35 and not out['ok'] and out['warning'].startswith('out of range')
 
 
+def test_limits_given(tmp_path, capsys):
+    """An IMU that sits steep from the works (0.079 rad, here 0.095): out of the fixed limits and never ready, within
+    those given ready; the other values, and with limits the value is within anyway, as without. Two recordings
+    together, and python3 -m, the same."""
+    limits = {'imu_pitch': [-0.008, 0.166]}
+    paths = [one_mower(seed, imu=(0.01, 0.095)).recording(str(tmp_path / ('%d.jsonl.gz' % seed)), header={
+        'imu': {'roll': 0.0, 'pitch': 0.079}}) for seed in (0, 1)]
+    for given in (paths[0], paths):
+        plain, result = evaluate(given), evaluate(given, limits=limits)
+        assert not plain['ready'] and not values(plain)['imu_pitch']['ok']
+        assert values(plain)['imu_pitch']['warning'].endswith('plausible -0.087 to 0.087')
+        got = values(result)['imu_pitch']
+        assert result['ready'] and got['ok'] and got['warning'] is None and got['old'] == 0.079
+        assert got['value'] == pytest.approx(0.095, abs=TARGETS['imu_pitch'])
+        assert dict(plain, ready=True, values=None) == dict(result, values=None)
+        assert [v for v in plain['values'] if v['name'] != 'imu_pitch'] == \
+            [v for v in result['values'] if v['name'] != 'imu_pitch']
+    tight = values(evaluate(paths[0], limits={'imu_roll': [0.05, 0.06], 'imu_pitch': [0.0, 0.09]}))
+    assert tight['imu_roll']['warning'].endswith('plausible 0.05 to 0.06') and not tight['imu_roll']['ok']
+    assert tight['imu_pitch']['warning'].endswith('plausible 0 to 0.09') and not tight['imu_pitch']['ok']
+    assert calib.main(['--limits=' + json.dumps(limits)] + paths) == 0
+    assert json.loads(capsys.readouterr().out) == json.loads(json.dumps(result))
+    assert core.run_calib(paths, limits=limits) == json.loads(json.dumps(result))
+
+
+def test_limits_checked():
+    """core.calib_limits: the IMU's two as given, each may be missing, other names left out; else refused."""
+    both = {'imu_roll': [-0.087, 0.087], 'imu_pitch': [0, 0.166]}
+    assert core.calib_limits(both) == both and core.calib_limits({}) == {}
+    assert core.calib_limits({'imu_pitch': [-0.008, 0.166], 'ticks_per_m': 'x'}) == {'imu_pitch': [-0.008, 0.166]}
+    assert set(core.CALIB_LIMITED) <= set(calib.VALUES)
+    for given in (None, [], 'x', {'imu_roll': None}, {'imu_roll': 0.1}, {'imu_roll': [0.1]}, {'imu_roll': [0, 1, 2]},
+                  {'imu_roll': [0.1, 0.1]}, {'imu_roll': [0.1, -0.1]}, {'imu_roll': [False, True]},
+                  {'imu_roll': ['0', '1']}, {'imu_roll': [math.nan, 1.0]}, {'imu_roll': [0.0, math.inf]},
+                  {'imu_pitch': [None, 0.1], 'imu_roll': [0.0, 0.1]}):
+        with pytest.raises(core.PlanningError, match='limits'):
+            core.calib_limits(given)
+
+
 HEADER = {'format': 'mowbite-calib/1', 'source': 'openmower', 'mode': 'joystick', 'started': 1.7e9,
           'params': {'ticks_per_m': 2025.0, 'wheel_distance_m': 0.3556, 'antenna_offset_x': -0.1,
                      'antenna_offset_y': 0.0}}
@@ -471,6 +510,7 @@ def test_cli(tmp_path, capsys):
     assert calib.main([written(tmp_path, '{"t": 1, "k": "twist", "v": NaN, "w": 0}')]) == 1
     assert 'not a number' in json.loads(capsys.readouterr().out)['error']
     assert calib.main([]) == 2 and calib.main([path, '--fast']) == 2
+    assert calib.main([path, '--limits={}', '--limits={}']) == 2
 
 
 def test_record_lines():

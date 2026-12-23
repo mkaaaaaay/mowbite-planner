@@ -483,6 +483,18 @@ def test_calib_evaluate(make, tmp_path, monkeypatch):
         assert rpc(node, 'planner.calib.evaluate', params, rid)[1][0] == -32602, params
     assert rpc(node, 'planner.calib.evaluate', {'paths': [path, str(root / 'none.jsonl.gz')]}, 'r1i')[1] == (
         -32603, 'no recording at %s' % (root / 'none.jsonl.gz'))
+    # (the IMU's limits in place of the fixed ones, one recording or several)
+    steep = [calibsim.program(k, imu=(0.01, 0.095)).recording(str(root / 'recordings' / ('steep-%d.jsonl.gz' % k)))
+             for k in range(2)]
+    limits = {'imu_pitch': [-0.008, 0.166], 'imu_yaw': 'x'}
+    for rid, params in (('r1j', {'path': steep[0]}), ('r1k', {'paths': steep})):
+        got = [rpc(node, 'planner.calib.evaluate', dict(params, **more), rid + str(k), wait=240.0)[0]
+               for k, more in enumerate(({}, {'limits': {}}, {'limits': limits}))]
+        assert got[0] == got[1] and [v['ok'] for g in got for v in g['values'] if v['name'] == 'imu_pitch'] == [
+            False, False, True], rid
+    for rid, given in (('r1l', None), ('r1m', []), ('r1n', {'imu_pitch': [0.1]}), ('r1o', {'imu_roll': [0.1, -0.1]})):
+        code, message = rpc(node, 'planner.calib.evaluate', {'path': path, 'limits': given}, rid)[1]
+        assert code == -32602 and message.startswith('limits'), given
     outside = tmp_path / 'elsewhere.jsonl.gz'
     outside.write_bytes(b'')
     os.symlink(str(outside), str(root / 'link.jsonl.gz'))
@@ -502,7 +514,7 @@ def test_calib_evaluate(make, tmp_path, monkeypatch):
         -32603, 'the calibration not evaluated: ' + calibread.NO_END)
     # (CALIB_TIMEOUT s at most, on a thread of its own)
     asked, go = [], threading.Event()
-    monkeypatch.setattr(core_module, 'run_calib', lambda p, interim=False, timeout=None: asked.append(timeout) or
+    monkeypatch.setattr(core_module, 'run_calib', lambda p, timeout=None, limits=None: asked.append(timeout) or
                         go.wait(30.0) and {'error': 'the evaluation took over %.0f s' % timeout})
     give(node, 'bridge/rpc/request', RpcRequest(method='planner.calib.evaluate', params=json.dumps({'path': path}),
                                                 id='r9'))

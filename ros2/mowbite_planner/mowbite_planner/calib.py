@@ -2,9 +2,9 @@
 antenna_offset_y, on MowBite OS imu_roll and imu_pitch too, each a proposal next to the old value with its sigma,
 quality and whether it's fit to take (ok). Nothing here writes them anywhere.
 
-    python3 -m mowbite_planner.calib [--interim|--cut] <recording>...   prints the result as JSON (one it can't read
-                                                                        or without its end line: {"error": why},
-                                                                        exit 1)
+    python3 -m mowbite_planner.calib [--interim|--cut] [--limits=<JSON>] <recording>...
+                                    prints the result as JSON (one it can't read or without its end line: {"error":
+                                    why}, exit 1); --limits: evaluate's
 
 The recording (calibread.py): from OpenMower's ROS 1 node a drive by joystick or a mow (passive), from MowBite OS its
 calibration program (phase marks). Only numpy, no shapely: any thread will do.
@@ -36,7 +36,8 @@ Values fixed on the mower (the header's fixed, a copy of MowBite OS's setting): 
 value, not counted for ready nor one_more_round), their estimate worked out all the same, a warning where it's over
 FIXED_APART sigma off the fixed value.
 sigma: bootstrap over runs and turns. quality good: sigma <= target / 4, fair: <= target / 2, else poor and no value,
-nor one without the least data (MIN). ok: a value within its fixed limits (VALUES).
+nor one without the least data (MIN). ok: a value within its fixed limits (VALUES), the IMU's within those given
+(limits: MowBite OS's, about how the platform's IMU sits from the works).
 """
 
 import json
@@ -120,8 +121,9 @@ def _more(name: str, value: float, sigma: float, fixed: float = 0.0) -> bool:
     return math.isfinite(sigma) and max(sigma, floor) > yard / 2 >= max(sigma / MORE, fixed, floor)
 
 
-def _entry(name: str, value: Optional[float], sigma: Optional[float], old, why: Optional[str]) -> dict:
-    unit, target, relative, (low, high), large = VALUES[name]
+def _entry(name: str, value: Optional[float], sigma: Optional[float], old, why: Optional[str], limits=None) -> dict:
+    unit, target, relative, plausible, large = VALUES[name]
+    low, high = limits or plausible
     entry = {'name': name, 'value': None, 'unit': unit, 'old': old, 'sigma': None, 'quality': 'poor', 'ok': False,
              'warning': why or 'no estimate', 'skipped': why in (SKIPPED, FIXED)}
     if value is None or sigma is None or not math.isfinite(sigma):
@@ -367,13 +369,14 @@ def _together(recs: List[Recording], warnings: List[str]) -> List[Recording]:
     return recs[k:]
 
 
-def evaluate(path, interim: bool = False, cut: bool = False) -> dict:
+def evaluate(path, interim: bool = False, cut: bool = False, limits: Optional[dict] = None) -> dict:
     """The calibration from a recording (a path or a Recording) or several of one mower (a list of them, see the top):
     {ready, version, based_on: {m, turns (full turns), runs, recordings}, warnings, values: [{name, value, unit, old,
     sigma, quality, ok, warning, skipped}], one_more_round: [name, ...], info: {gyro_scale, gyro_bias, gnss_delay_s,
     rtk_spread_m, slope_deg, speed_ratio, turn_ratio, ticks_source, ticks_per_m_left, ticks_per_m_right}}. interim:
-    one still recorded; cut: one whose writer ended before its end line (evaluated up to there, said so). CalibError:
-    no recording that can be read, one without its end line else (calibread.NO_END)."""
+    one still recorded; cut: one whose writer ended before its end line (evaluated up to there, said so); limits:
+    {name: [min, max]} in place of VALUES' (core.calib_limits). CalibError: no recording that can be read, one without
+    its end line else (calibread.NO_END)."""
     given = list(path) if isinstance(path, (list, tuple)) else [path]
     if not given:
         raise CalibError('no recording')
@@ -422,7 +425,7 @@ def evaluate(path, interim: bool = False, cut: bool = False) -> dict:
             _fixed(name, estimates[name], old[name], warnings)
             estimates[name] = FIXED
     values = [_entry(n, *(estimates[n][:2] if isinstance(estimates[n], tuple) else (None, None)), old[n],
-                     None if isinstance(estimates[n], tuple) else estimates[n]) for n in names]
+                     None if isinstance(estimates[n], tuple) else estimates[n], (limits or {}).get(n)) for n in names]
     wanted = [v for v in values if (not v['name'].startswith('imu_') or rec.imu_frame in (None, 'base_link')) and
               v['warning'] not in (NO_TICKS, SKIPPED, FIXED)]
     newest = fits[-1]
@@ -546,11 +549,15 @@ def _warn(rec: Recording, odo: Odometry, fit: Fit, values: List[dict], info: dic
 def main(argv: Optional[List[str]] = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     paths = [a for a in args if not a.startswith('--')]
-    if not paths or any(a not in ('--interim', '--cut') for a in args if a.startswith('--')):
-        print('usage: python3 -m mowbite_planner.calib [--interim|--cut] <recording>...', file=sys.stderr)
+    limits = [a[len('--limits='):] for a in args if a.startswith('--limits=')]
+    if not paths or len(limits) > 1 or \
+            any(a not in ('--interim', '--cut') for a in args if a.startswith('--') and not a.startswith('--limits=')):
+        print('usage: python3 -m mowbite_planner.calib [--interim|--cut] [--limits=<JSON>] <recording>...',
+              file=sys.stderr)
         return 2
     try:
-        result = evaluate(paths[0] if len(paths) == 1 else paths, interim='--interim' in args, cut='--cut' in args)
+        result = evaluate(paths[0] if len(paths) == 1 else paths, interim='--interim' in args, cut='--cut' in args,
+                          limits=json.loads(limits[0]) if limits else None)
     except CalibError as e:
         print(json.dumps({'error': str(e)}))
         return 1
