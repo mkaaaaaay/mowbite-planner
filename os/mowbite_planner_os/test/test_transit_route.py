@@ -1396,7 +1396,7 @@ def test_drawn_obstacles_not_through(obstacles, start, goal, margin, max_outside
 
 def test_off_drawn():
     """No deeper into one drawn than at the start; not through where two touch nor a narrow part however deep it is
-    there; away from a corner inwards; without any drawn everywhere."""
+    there; away from a corner inwards; into one driven round 5 cm, or as deep as at the start; without any everywhere."""
     cfg = PlannerConfig(**TRON)
 
     def off(at, obstacles, bodies):
@@ -1405,7 +1405,7 @@ def test_off_drawn():
     both = [a, b, TREE], ((a, 'centre'), (b, 'hard'))
     at = off((1.5, 0.5), *both)
     assert at((1.5, 0.5), (1.5, 0.95)) and at((1.0, 0.5), (1.0, 0.0)) and at((1.5, 0.5), (1.5, 0.5))
-    assert not at((1.5, 0.5), (0.5, 1.5)) and not at((1.5, 0.5), (0.9, 0.5)) and at((4, 3), (6, 3))
+    assert not at((1.5, 0.5), (0.5, 1.5)) and not at((1.5, 0.5), (0.9, 0.5)) and not at((4, 3), (6, 3))
     deep = off((0.95, 0.5), *both)
     assert deep((0.95, 0.5), (1.5, 0.5)) and deep((0.95, 0.5), (0.95, 0.2)) and not deep((0.95, 0.5), (0.9, 0.5))
     assert not off((0.75, 0.9988), *both)((0.75, 0.9988), (1.25, 0.9988))  # (by the corner they touch at)
@@ -1414,7 +1414,34 @@ def test_off_drawn():
     corner = [(0, 0), (3, 0), (3, 1), (1, 1), (1, 3), (0, 3)]
     for d in (0.0, 0.03, -0.003):
         assert off((1 - d, 1 - d), [corner], ((corner, 'centre'),))((1 - d, 1 - d), (1.3, 1.3))
-    assert off((5, 3), [TREE], ())((5, 3), (6, 3))
+    tree = off((4.3, 3), [TREE], ())
+    assert tree((4.3, 3), (4.44, 3)) and not tree((4.3, 3), (4.47, 3))
+    in_it = off((4.6, 3), [TREE], ())
+    assert in_it((4.6, 3), (4.3, 3)) and not in_it((4.6, 3), (4.61, 3))
+    assert off((5, 3), [], ())((5, 3), (6, 3))
+
+
+@pytest.mark.parametrize('ring', [1, -1], ids=['left', 'right'])
+@pytest.mark.parametrize('wide', [0.5, 0.7])
+def test_recorded_obstacle_not_through(wide, ring):
+    """An L driven round, its arms so thin the body reached through them at the corner inwards: no way through an arm
+    (MowBite OS' safety filter stops the mower more than 0.10 m in), round it instead, also from its line."""
+    bed = [(4, 2), (8, 2), (8, 2 + wide), (4 + wide, 2 + wide), (4 + wide, 6), (4, 6)][::ring]
+    lawn = [(0.0, 0.0), (12.0, 0.0), (12.0, 8.0), (0.0, 8.0)]
+    inside = Polygon(bed)
+
+    def deep(start, goal, margin):
+        cfg = PlannerConfig(robot_width=0.47, robot_front=0.6, robot_rear=0.12, mower_width=0.22, turn_radius=0.44,
+                            obstacle_margin=margin)
+        t = plan_transit(start, goal, [lawn], [bed], cfg, max_outside=0.3, turn_off=True)
+        line = LineString([(p.x, p.y) for p in t.poses])
+        assert t.length > 5.0
+        at = [line.interpolate(k * 0.01) for k in range(int(line.length / 0.01) + 1)]
+        return max(inside.exterior.distance(p) if inside.contains(p) else 0.0 for p in at)
+    for margin in (0.0, 0.05):
+        assert deep((5.6, 4.0, math.pi), (3.0, 4.0, math.pi), margin) < 0.052
+        assert deep((5.5, 3.6, -2.3), (3.0, 1.0, -2.3), margin) < 0.052
+        assert deep((4 + wide, 4.5, math.pi / 2), (3.0, 1.0, -2.3), margin) < 0.052
 
 
 def test_drawn_obstacle_wide_as_recorded():

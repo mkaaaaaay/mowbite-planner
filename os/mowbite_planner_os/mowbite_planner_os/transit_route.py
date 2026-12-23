@@ -38,6 +38,9 @@ from .easing import eased
 # m, the centre keeps this far off an obstacle drawn on a transit: two corners touching are no way through (the search
 # lets a mm pass)
 DRAWN_TOUCH = 0.005
+# m, how deep the centre gets into an obstacle driven round at most on a transit, though the body was there: MowBite OS'
+# safety filter stops the mower more than 0.10 m in, the rest is for what it drives off its way
+CENTRE_DEEP = 0.05
 # m, how far the start or the goal may lie outside of where the body fits by default
 MAX_OUTSIDE = 0.5
 # m the body may reach into a temporary obstacle at the goal and on the stretch to it outside of where it fits, that
@@ -206,13 +209,20 @@ def drawn_union(obstacles, bodies) -> Any:
 
 
 def _anywhere(a: Sequence[float], b: Sequence[float]) -> bool:
-    """off_drawn's without any drawn."""
+    """off_drawn's without any obstacle to keep out of."""
     return True
 
 
-def _drawn(obstacles, bodies, cfg: PlannerConfig, kept: Dict[Any, Any]) -> Tuple[Any, List[Any]]:
-    """What off_drawn takes, once for a map (kept: _room's): drawn_union, and what the centre never goes through however
-    deep it is in them: the parts narrower than the body (space._narrow), and where two touch (DRAWN_TOUCH off each)."""
+def _deep_in(obstacles, bodies, deep: float = CENTRE_DEEP) -> List[Any]:
+    """The obstacles driven round, each deep m inside its line (none of one that's nowhere deeper)."""
+    return [p for o in obstacles if not drawn_ring(bodies, o)
+            for p in polygons(clean_polygon(o).buffer(-deep, QUAD_SEGS))]
+
+
+def _drawn(obstacles, bodies, cfg: PlannerConfig, kept: Dict[Any, Any]) -> Tuple[Any, List[Any], List[Any]]:
+    """What off_drawn takes, once for a map (kept: _room's): drawn_union, what the centre never goes through however
+    deep it is in them: the parts narrower than the body (space._narrow), and where two touch (DRAWN_TOUCH off each);
+    and _deep_in."""
     if 'drawn' not in kept:
         drawn, side = drawn_union(obstacles, bodies), max((abs(y) for _, y in cfg.body_outline), default=0.0)
         thin = [p.buffer(-1e-3, QUAD_SEGS) for o in obstacles if drawn_ring(bodies, o)
@@ -220,21 +230,23 @@ def _drawn(obstacles, bodies, cfg: PlannerConfig, kept: Dict[Any, Any]) -> Tuple
         parts = [p.buffer(DRAWN_TOUCH, QUAD_SEGS) for p in polygons(drawn)]
         thin += [p for i, a in enumerate(parts) for b in parts[i + 1:] if a.intersects(b)
                  for p in polygons(a.intersection(b))]
-        kept['drawn'] = drawn, [p for p in thin if not p.is_empty]
+        kept['drawn'] = drawn, [p for p in thin if not p.is_empty], _deep_in(obstacles, bodies, CENTRE_DEEP + 1e-3)
     return kept['drawn']
 
 
-def off_drawn(at: Sequence[float], drawn: Tuple[Any, List[Any]]):
+def off_drawn(at: Sequence[float], drawn: Tuple[Any, List[Any], List[Any]]):
     """Whether the centre goes straight from a to b (x, y first) no deeper into the obstacles drawn (_drawn) than it is
     in them at at, nor through a narrow part of one (by its root neither, that deep in there) or where two touch: on the
-    way off an edge the body may be in them as far as its band, where two of them meet all along the seam."""
-    whole, thin = drawn
-    if whole.is_empty:
+    way off an edge the body may be in them as far as its band, where two of them meet all along the seam. Into one
+    driven round CENTRE_DEEP at most, or as deep as it is in it at at."""
+    whole, thin, deep_in = drawn
+    if whole.is_empty and not deep_in:
         return _anywhere
     p = Point(at[0], at[1])
+    round_ = [d.buffer(-d.boundary.distance(p) - 1e-3, QUAD_SEGS) if d.contains(p) else d for d in deep_in]
     deep = whole.boundary.distance(p) if whole.contains(p) else 0.0
     off = [t.buffer(deep, QUAD_SEGS) if t.distance(p) > deep else t for t in thin if t.distance(p) > 0.0]
-    kept = prep(union([whole.buffer(-deep - 1e-3, QUAD_SEGS)] + off))
+    kept = prep(union([whole.buffer(-deep - 1e-3, QUAD_SEGS)] + off + round_))
     return lambda a, b: not kept.intersects(LineString([a[:2], b[:2]]) if a[:2] != b[:2] else Point(a[:2]))
 
 
@@ -242,10 +254,10 @@ def centre_space(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Seque
                  cfg: PlannerConfig, bodies=(), margins: Sequence[Optional[float]] = (),
                  temporary: Sequence[Sequence[Sequence[float]]] = ()) -> Tuple[Any, Optional[Footprint]]:
     """Where the mower's centre may go on a transit (cfg as plan_transit takes it): with the body set where it fits
-    sideways driving straight, not in one drawn (and its Footprint there, see plan_transit), without it half the
-    mower_width off the obstacles (and None). margins: each obstacle's own (None: obstacle_margin); temporary: temporary
-    obstacles, hard lines with no margin (taken off the map's body space as it's kept). Raises PlanningError where
-    that's nowhere."""
+    sideways driving straight, not in an obstacle drawn, CENTRE_DEEP into one driven round at most (and its Footprint
+    there, see plan_transit), without it half the mower_width off the obstacles (and None). margins: each obstacle's
+    own (None: obstacle_margin); temporary: temporary obstacles, hard lines with no margin (taken off the map's body
+    space as it's kept). Raises PlanningError where that's nowhere."""
     areas = joined([clean_polygon(d) for d in drivable])
     if areas.is_empty:
         raise PlanningError('no drivable areas', word='BAD_REQUEST')
@@ -258,8 +270,8 @@ def centre_space(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Seque
             footprint = Footprint(body_space, footprint.corners, footprint.spin_margin)
         space = polygonal(inset(body_space, footprint.half).intersection(areas))
         # (never in an obstacle drawn, also where the body may reach into it, the nose at a corner inwards; nor through
-        # where two of them only touch)
-        off = drawn_union(obstacles, bodies).buffer(DRAWN_TOUCH, QUAD_SEGS)
+        # where two of them only touch; into one driven round CENTRE_DEEP at most)
+        off = union([drawn_union(obstacles, bodies).buffer(DRAWN_TOUCH, QUAD_SEGS)] + _deep_in(obstacles, bodies))
         if space.intersection(off).area > 1e-9:
             space = polygonal(space.difference(off))
     else:
@@ -1018,7 +1030,7 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
     cfg = _turning(cfg)  # (as in plan_coverage)
     step = cfg.waypoint_spacing
     space, footprint, planners = _room(drivable, obstacles, cfg, bodies, margins, temporary)
-    drawn = _drawn(obstacles, bodies, cfg, planners) if footprint is not None else (Polygon(), [])
+    drawn = _drawn(obstacles, bodies, cfg, planners) if footprint is not None else (Polygon(), [], [])
     warnings: List[str] = [] if footprint is not None else [cfg.no_body or '']
 
     def planner(clearance: float, edge: float = 0.0, cost: float = 0.0, off_edge: float = 0.0) -> TransitPlanner:
