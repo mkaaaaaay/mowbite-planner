@@ -5,53 +5,35 @@ the end with room to turn beyond it (the entrance) to the far end. mow_reverse f
 up): each track mowed forwards, the same track backed out to the entrance with the blade off (TRANSIT, maneuver
 strip_back), a flat S forwards there onto the next one, inside the area. mow_reverse true (a request's, MowBite OS):
 every second track mowed backing up, a flat S backwards at the far end onto it. Backing up ends on the entrance's poses,
-never out of the area, BACK_OUT_MAX m at most (as back_out). The body checked (body_fit, spin_margin as slope), the
-blade's disc at every pose kept off the areas not to mow and the navigation areas, blade_over_navigation off.
-PlanningError where it can't be planned: no plan forwards instead (MowBite OS' contract)."""
+never out of the area, BACK_OUT_MAX m at most (as back_out); the last time to where the robot gets away from there
+(starts.gets_off), else no plan. The tracks perimeter_offset off the strip's edges where it's set. The body checked
+(body_fit, spin_margin as slope), the blade's disc at every pose kept off the areas not to mow and the navigation areas,
+blade_over_navigation off. PlanningError where it can't be planned: no plan forwards instead (MowBite OS' contract)."""
 
 import dataclasses
-import heapq
 import math
 import time
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
-import shapely
-from shapely.geometry import LineString, MultiPoint, Point
+from shapely.geometry import Point
 
 from .backing import S_STEEP, SHIFT, WHY, forced
 from .config import DRIVE_SPIN_MARGIN, LANE, TRANSIT, XY, CoveragePlan, PlannerConfig, PlanningError, SegmentInfo
-from .geometry import clean_polygon, inset, polygonal, polygons, union
+from .geometry import QUAD_SEGS, clean_polygon, inset, joined, polygonal, polygons, union
 from .handover import _lengths
 from .maneuvers import path_length
-from .mathutil import Pose2D, angle_diff, normalize_angle
+from .mathutil import Pose2D, normalize_angle
 from .space import build_space, margins_of
-from .starts import BACK_OUT_MAX
+from .starts import BACK_OUT_MAX, gets_off
+from .striplines import STEP, _blend, _s_length, extents, longest_run, middle_line, samples, smoothed, tracks
 from .sweep import blade, blade_over, body_out, plan_footprint
 
-# m apart the boundary's points the middle line is found from, m between the samples along it (a pose each on every
-# track), m across the body's fit is checked in, m along the edges where the strip is as narrow as its narrowest
-EDGE_STEP = 0.05
-STEP = 0.1
-ACROSS = 0.02
-NARROWEST = 0.3
-# m a track's side gets further out or in at most for each m along the strip (no kinks: FTC turns on the spot where the
-# heading jumps)
-WIDEN = math.tan(math.radians(25.0))
-# how much faster the room across grows than the way along where the middle line runs into a corner (cut there)
-TAPER = 0.3
-# m the middle line is smoothed over each way (a moving mean, its ends kept); at most so far at its ends it's cut where
-# it turns more than END_TURN from one sample to the next (the medial axis bends off into a corner there)
-SMOOTH = 0.5
-HOOK = 1.0
-END_TURN = math.radians(5.0)
+# m inside the areas joined a strip's line is no edge but open
+OPEN = 0.02
 # m from an end the robot turns round within at most (it gets to the entrance from there; on a grid this fine): the
 # end with room for that is the entrance
 TURN_ROOM = 1.5
 TURN_STEP = 0.1
-# a track turns this much at most from one step to the next (eased, EASES rounds at most: half of it between a
-# pose's heading and the way it's driven, either way)
-KINK = math.radians(10.0)
-EASES = 12
 # m a track's side comes in where the body or the blade doesn't fit, at most so many rounds; samples an S onto a track
 # gets longer where it doesn't (S_TAG: an S's poses, of the track it goes onto)
 S_LONGER = 5
@@ -61,6 +43,12 @@ TRIMS = 30
 TRIM_ALONG = 3
 # poses a piece backing up has at least (MowBite OS' logic drops shorter ones)
 LEAST_BACK = 3
+# of the lawn, more than that left is said in the warnings
+LEFT_SAID = 0.2
+# m apart the places beside its last track the mower backs out to at the end to turn round, how many times as long as
+# an S onto a track the way over there is tried
+OUT_STEP = 0.05
+OUT_LONGER = (1.0, 2.0, 3.0)
 MANEUVER = 'strip_back'
 
 
@@ -79,202 +67,23 @@ def used(cfg: PlannerConfig) -> PlannerConfig:
     return cfg.with_overrides({'body_fit': True, 'spin_margin': max(cfg.spin_margin, DRIVE_SPIN_MARGIN)})
 
 
-def centre_room(space, cfg: PlannerConfig):
+def centre_room(space, cfg: PlannerConfig, onto=()):
     """Where the tracks' centres may go: the area as mowed (space.free) up to its line (where the centre drove
     recording it; hard edges half the body further in, the simplified line's slack), the body checked on top: the
     outermost tracks' blade half its width over the line, as on the outermost loop of an area whose line is the
-    mower's centre line. A strip like a path is often recorded in and out along almost the same line."""
-    return inset(space.free, cfg.simplify_tolerance + cfg.wall_half)
+    mower's centre line. A strip like a path is often recorded in and out along almost the same line. With
+    perimeter_offset set that far off its lines, but where it opens onto the areas onto (the way in)."""
+    room = inset(space.free, cfg.simplify_tolerance + cfg.wall_half)
+    keep = cfg.perimeter_offset or 0.0
+    if keep <= 0.0:
+        return room
+    walls = space.free.boundary.difference(inset(joined([space.free] + [clean_polygon(o) for o in onto]), OPEN))
+    return polygonal(room.difference(walls.buffer(keep, QUAD_SEGS)))
 
 
-def middle_line(region) -> List[XY]:
-    """The longest way along the medial axis of region (one polygon without holes), from one end to the other: the
-    Voronoi edges of its outline's points (EDGE_STEP apart) as far as inside it, the longest of the shortest ways
-    between them."""
-    ring = LineString(region.exterior.coords)
-    n = max(8, int(math.ceil(ring.length / EDGE_STEP)))
-    pts = MultiPoint([ring.interpolate(ring.length * k / n) for k in range(n)])
-    edges = shapely.voronoi_polygons(pts, only_edges=True)
-    graph: Dict[XY, List[Tuple[XY, float]]] = {}
-    inside = region.intersection(edges)
-    for e in getattr(inside, 'geoms', [inside]):
-        if e.is_empty or e.geom_type != 'LineString':
-            continue
-        for a, b in zip(e.coords, e.coords[1:]):
-            a, b = (round(a[0], 6), round(a[1], 6)), (round(b[0], 6), round(b[1], 6))
-            if a != b:
-                d = math.hypot(b[0] - a[0], b[1] - a[1])
-                graph.setdefault(a, []).append((b, d))
-                graph.setdefault(b, []).append((a, d))
-    if not graph:
-        c = region.representative_point()
-        return [(c.x, c.y)]
-    first = min(graph)
-    u = _farthest(graph, first)[0]
-    v, back = _farthest(graph, u)
-    out = [v]
-    while out[-1] != u:
-        out.append(back[out[-1]])
-    return _ends(out, region)
-
-
-def _ends(line: List[XY], region) -> List[XY]:
-    """line without its ends where it runs into a corner of region (the room across growing faster than TAPER along
-    it), then straight on from there each way as far as the room across was (to the end of region, not past it)."""
-    path = LineString(line)
-    n = max(2, int(math.ceil(path.length / EDGE_STEP)))
-    pts = [path.interpolate(path.length * k / n) for k in range(n + 1)]
-    edge = region.exterior
-    r = [edge.distance(p) for p in pts]
-    a, b = 0, n
-    while a + 2 <= b and r[a + 2] - r[a] > TAPER * 2 * EDGE_STEP:
-        a += 1
-    while b - 2 >= a and r[b - 2] - r[b] > TAPER * 2 * EDGE_STEP:
-        b -= 1
-    if b - a < 2:
-        c = pts[(a + b) // 2]
-        return [(c.x, c.y)]
-    out = [(p.x, p.y) for p in pts[a:b + 1]]
-    for end, inner, reach in ((0, min(a + 2, b), r[a]), (-1, max(b - 2, a), r[b])):
-        (x, y), (ix, iy) = out[end], (pts[inner].x, pts[inner].y)
-        d = math.hypot(x - ix, y - iy)
-        if d > 1e-9:
-            tip = (x + (x - ix) / d * reach, y + (y - iy) / d * reach)
-            if end == 0:
-                out.insert(0, tip)
-            else:
-                out.append(tip)
-    return out
-
-
-def _farthest(graph, source):
-    """(the node farthest from source along the graph, each node's one before on the way from source)."""
-    dist, back, todo = {source: 0.0}, {}, [(0.0, source)]
-    while todo:
-        d, a = heapq.heappop(todo)
-        if d > dist[a]:
-            continue
-        for b, w in graph[a]:
-            if d + w < dist.get(b, math.inf):
-                dist[b], back[b] = d + w, a
-                heapq.heappush(todo, (d + w, b))
-    return max(dist, key=lambda k: (dist[k], k)), back
-
-
-def samples(line: Sequence[XY]) -> Tuple[List[XY], List[float]]:
-    """line smoothed (a moving mean over SMOOTH each way, its ends kept) at points STEP apart: (the points, the
-    heading along it at each)."""
-    path = LineString(line)
-    n = max(1, int(math.ceil(path.length / STEP)))
-    raw = [path.interpolate(path.length * k / n) for k in range(n + 1)]
-    w = int(round(SMOOTH / STEP))
-    pts = []
-    for k in range(n + 1):
-        r = min(w, k, n - k)
-        near = raw[k - r:k + r + 1]
-        pts.append((sum(p.x for p in near) / len(near), sum(p.y for p in near) / len(near)))
-    heads = []
-    for k in range(n + 1):
-        a, b = pts[max(0, k - 1)], pts[min(n, k + 1)]
-        heads.append(math.atan2(b[1] - a[1], b[0] - a[0]) if (a != b) else (heads[-1] if heads else 0.0))
-    # (the medial axis bends off into a corner at its ends: cut where it turns faster there)
-    hook = int(round(HOOK / STEP))
-    first, last = 0, n
-    for k in range(min(hook, n)):
-        if angle_diff(heads[k], heads[k + 1]) > END_TURN:
-            first = k + 1
-    for k in range(n, max(n - hook, first), -1):
-        if angle_diff(heads[k - 1], heads[k]) > END_TURN:
-            last = k - 1
-    return pts[first:last + 1], heads[first:last + 1]
-
-
-def extents(pts: List[XY], heads: List[float], region, fp) -> List[Optional[List[float]]]:
-    """For each sample [a, b], a <= 0 <= b: how far to its left (b) and right (-a) the centre may go across it facing
-    along (inside region, the body and the blade fitting: fp, steps of ACROSS), None where not even at the sample."""
-    out: List[Optional[List[float]]] = []
-    for (x, y), h in zip(pts, heads):
-        nx, ny = -math.sin(h), math.cos(h)
-        if not region.covers(Point(x, y)) or not fp.fits_pose(x, y, h):
-            out.append(None)
-            continue
-        side = []
-        for sign in (-1.0, 1.0):
-            t = 0.0
-            while True:
-                u = t + ACROSS
-                px, py = x + sign * u * nx, y + sign * u * ny
-                if u > 5.0 or not region.covers(Point(px, py)) or not fp.fits_pose(px, py, h):
-                    break
-                t = u
-            side.append(sign * t)
-        out.append(side)
-    return out
-
-
-def smoothed(ext: List[Optional[List[float]]]) -> List[Optional[List[float]]]:
-    """ext's sides (within each run of samples it has) widening and narrowing along the strip by WIDEN at most (the
-    widest that keeps inside ext), then as narrow as within NARROWEST each way, then a mean over that: never wider
-    than ext anywhere (the mean of minima that each count the sample itself), the tracks without kinks."""
-    w, n = int(round(NARROWEST / STEP)), len(ext)
-    out: List[Optional[List[float]]] = [None if e is None else [0.0, 0.0] for e in ext]
-    for side in (0, 1):
-        sign = -1.0 if side == 0 else 1.0  # (both sides as widths >= 0)
-        v = [None if e is None else sign * e[side] for e in ext]
-        for order in (range(1, n), range(n - 2, -1, -1)):
-            for k in order:
-                j = k - 1 if order.step == 1 else k + 1
-                if v[k] is not None and v[j] is not None:
-                    v[k] = min(v[k], v[j] + WIDEN * STEP)
-        least = [None if v[k] is None else min(x for x in v[max(0, k - w):k + w + 1] if x is not None)
-                 for k in range(n)]
-        for k in range(n):
-            near = [x for x in least[max(0, k - w):k + w + 1] if x is not None]
-            if out[k] is not None:
-                out[k][side] = sign * sum(near) / len(near)
-    return out
-
-
-def longest_run(ext: List[Optional[List[float]]]) -> Tuple[int, int]:
-    """(first, last) sample of the longest run of ones the centre fits at, (0, -1) where there's none."""
-    best, start = (0, -1), None
-    for k, e in enumerate(list(ext) + [None]):
-        if e is not None and start is None:
-            start = k
-        elif e is None and start is not None:
-            if k - 1 - start > best[1] - best[0]:
-                best = (start, k - 1)
-            start = None
-    return best
-
-
-def tracks(pts, heads, ext, first: int, last: int, spacing: float) -> List[List[XY]]:
-    """The tracks over samples first..last, right to left: as many as the widest place needs for spacing apart at
-    most, each at its share of the width across every sample (one: the sample's middle of its sides)."""
-    widest = max(ext[k][1] - ext[k][0] for k in range(first, last + 1))
-    n = max(1, int(math.ceil(widest / spacing - 1e-9)) + 1) if widest > 1e-6 else 1
-    out = []
-    for j in range(n):
-        f = 0.5 if n == 1 else j / (n - 1)
-        row = []
-        for k in range(first, last + 1):
-            (x, y), h, (a, b) = pts[k], heads[k], ext[k]
-            t = a + f * (b - a)
-            row.append((x - t * math.sin(h), y + t * math.cos(h)))
-        out.append(_eased(row))
-    return out
-
-
-def _eased(row: List[XY]) -> List[XY]:
-    """row with its inner points moved towards their neighbours (a quarter each way) till it turns KINK at most from one
-    step to the next, EASES times at most (the ends where they are)."""
-    for _ in range(EASES):
-        steps = [math.atan2(b[1] - a[1], b[0] - a[0]) for a, b in zip(row, row[1:]) if a != b]
-        if all(angle_diff(a, b) <= KINK for a, b in zip(steps, steps[1:])):
-            break
-        row = row[:1] + [(0.25 * a[0] + 0.5 * p[0] + 0.25 * b[0], 0.25 * a[1] + 0.5 * p[1] + 0.25 * b[1])
-                         for a, p, b in zip(row, row[1:], row[2:])] + row[-1:]
-    return row
+def _turning_space(space, reach_over):
+    """Where the robot turns round and comes from: the area, the drivable and the navigation areas next to it."""
+    return polygonal(union([space.transit_space] + [clean_polygon(r) for r in reach_over]))
 
 
 def _turn_room(p: Pose2D, fp, transit_space) -> bool:
@@ -304,28 +113,6 @@ def _poses(row: Sequence[XY]) -> List[Pose2D]:
         a, b = steps[max(0, k - 1)], steps[min(k, len(steps) - 1)]
         out.append(Pose2D(x, y, normalize_angle(a + 0.5 * normalize_angle(b - a))))
     return out
-
-
-def _blend(a: Sequence[XY], b: Sequence[XY], k0: int, k1: int) -> List[XY]:
-    """The S from track a at sample k0 to track b at k1 (either way along): at each sample between the share of the
-    way across a half cosine of the way along."""
-    m = abs(k1 - k0)
-    step = 1 if k1 >= k0 else -1
-    out = []
-    for j in range(m + 1):
-        k, s = k0 + j * step, 0.5 - 0.5 * math.cos(math.pi * j / m) if m else 1.0
-        out.append((a[k][0] + s * (b[k][0] - a[k][0]), a[k][1] + s * (b[k][1] - a[k][1])))
-    return out
-
-
-def _apart(a: Sequence[XY], b: Sequence[XY], k: int) -> float:
-    return math.hypot(b[k][0] - a[k][0], b[k][1] - a[k][1])
-
-
-def _s_length(a: Sequence[XY], b: Sequence[XY], k: int) -> int:
-    """Samples an S from track a to b at sample k takes: about one SHIFT, longer where they're further apart than a
-    flat S (S_STEEP) gets across in it."""
-    return int(math.ceil(max(SHIFT, 0.5 * math.pi * _apart(a, b, k) / math.tan(S_STEEP)) / STEP))
 
 
 class _Way:
@@ -377,10 +164,11 @@ def _backing(points: Sequence[XY]) -> List[Pose2D]:
     return [Pose2D(p.x, p.y, normalize_angle(p.yaw + math.pi)) for p in _poses(points)]
 
 
-def assemble(rows: List[List[XY]], mow_reverse: bool, step: float,
-             longer: Optional[Dict[int, int]] = None) -> Tuple[_Way, List[int]]:
+def assemble(rows: List[List[XY]], mow_reverse: bool, step: float, longer: Optional[Dict[int, int]] = None,
+             front: float = 0.0) -> Tuple[_Way, List[int]]:
     """The way over the tracks (rows, from the entrance at sample 0), see the top, poses step apart at most, the S onto
-    track j longer[j] samples longer: (it, the tracks left out: too short for the S onto them or to back up along)."""
+    track j longer[j] samples longer (the nose, front m ahead, kept in then, _shares): (it, the tracks left out: too
+    short for the S onto them or to back up along)."""
     longer = longer or {}
     way, skipped, n = _Way(step), [], len(rows)
     last_row: Optional[int] = None  # (the track the robot is on, at the entrance unless at_far)
@@ -394,19 +182,21 @@ def assemble(rows: List[List[XY]], mow_reverse: bool, step: float,
             way.add(_poses(row), [(j, k) for k in range(len(row))], LANE, False, '', j)
         elif at_far:  # (mow_reverse: backwards onto it at the far end, mowed backing up)
             a, far = rows[last_row], len(row) - 1
-            m = min(_s_length(a, row, far) + longer.get(j, 0), far - 1)
-            s = _blend(a, row, far, far - m)
+            flat, more = _s_length(a, row, far), longer.get(j, 0)
+            m = min(flat + more, far - 1)
+            s = _blend(a, row, far, far - m, min(m, flat + more // 2) if more else 0, front)
             way.add(_backing(s), [(j, S_TAG)] * (m + 1), LANE, True, 's_offset', j)
             way.add(_backing(row[far - m::-1]), [(j, far - m - i) for i in range(far - m + 1)], LANE, True, '', j)
             last_row, at_far = j, False
             continue
         else:
             a = rows[last_row]
-            m = _s_length(a, row, 0) + longer.get(j, 0)
+            flat, more = _s_length(a, row, 0), longer.get(j, 0)
+            m = flat + more
             if m >= len(row) - 1:
                 skipped.append(j)
                 continue
-            s = _blend(a, row, 0, m)
+            s = _blend(a, row, 0, m, flat + more // 2 if more else 0, front)
             fwd = _poses(s + list(row[m + 1:]))
             if m:  # (a flat S mowing on, a lane's: no turn)
                 way.add(fwd[:m + 1], [(j, S_TAG)] * (m + 1), LANE, False, 's_offset', j)
@@ -423,9 +213,9 @@ def assemble(rows: List[List[XY]], mow_reverse: bool, step: float,
     return way, skipped
 
 
-def _entrance(pts, heads, first: int, last: int, fp, transit_space, start, arrives) -> bool:
-    """Whether the strip's entrance is at its last sample (else at its first): the end the robot turns round behind
-    (_turn_room) and, where it says (arrives: MowBite OS), gets to facing in; of two, the one nearer start.
+def _entrances(pts, heads, first: int, last: int, fp, transit_space, start, arrives) -> Iterator[bool]:
+    """Whether the strip's entrance is at its last sample (else at its first), of two the one nearer start first: the
+    ends the robot turns round behind (_turn_room) and, where it says (arrives: MowBite OS), gets to facing in.
     PlanningError where it's neither."""
     ends = [(False, Pose2D(pts[first][0], pts[first][1], heads[first])),
             (True, Pose2D(pts[last][0], pts[last][1], heads[last] + math.pi))]
@@ -435,20 +225,23 @@ def _entrance(pts, heads, first: int, last: int, fp, transit_space, start, arriv
                             'beyond it (the way in)' % TURN_ROOM)
     if start is not None:
         ok.sort(key=lambda e: math.hypot(e[1].x - start[0], e[1].y - start[1]))
-    if arrives is None:
-        return ok[0][0]
     came = getattr(arrives, 'start', None)
     came = Pose2D(float(came[0]), float(came[1]), float(came[2])) if came is not None else None
+    got = False
     for flip, p in ok:
-        if arrives(p, came):
-            return flip
-    raise PlanningError('start unreachable: no way gets to an end of the strip facing into it, at ' + ', '.join(
-        '(%.2f, %.2f)' % (p.x, p.y) for _, p in ok), word='START_UNREACHABLE')
+        if arrives is None or arrives(p, came):
+            got = True
+            yield flip
+    if not got:
+        raise PlanningError('start unreachable: no way gets to an end of the strip facing into it, at ' +
+                            ', '.join('(%.2f, %.2f)' % (p.x, p.y) for _, p in ok), word='START_UNREACHABLE')
 
 
-def _turned(pts, heads, ext):
+def _turned(pts, heads, ext, first: int, last: int):
     """The samples the other way along (the entrance at the last one before)."""
-    return pts[::-1], [h + math.pi for h in heads[::-1]], [None if e is None else [-e[1], -e[0]] for e in ext[::-1]]
+    n = len(pts) - 1
+    return pts[::-1], [h + math.pi for h in heads[::-1]], \
+        [None if e is None else [-e[1], -e[0]] for e in ext[::-1]], n - last, n - first
 
 
 def _trim(raw, ext, bad: List[Tuple[int, int]], n: int, first: int, last: int) -> Tuple[int, int]:
@@ -456,7 +249,7 @@ def _trim(raw, ext, bad: List[Tuple[int, int]], n: int, first: int, last: int) -
     the blade doesn't fit at (samples first..last, n tracks right to left), TRIM_ALONG each way; where ext has no width
     left there (or one track only) the strip ends before it, the entrance after it in its first half: (first, last)
     from now on."""
-    base = first
+    base, was = first, [None if e is None else list(e) for e in raw]
     for j, k in bad:
         k += base
         if not first <= k <= last:
@@ -466,9 +259,9 @@ def _trim(raw, ext, bad: List[Tuple[int, int]], n: int, first: int, last: int) -
         if side is not None and abs(ext[k][side]) > 1e-9:
             for i in range(max(first, k - TRIM_ALONG), min(last, k + TRIM_ALONG) + 1):
                 if side == 0:
-                    raw[i][0] = min(0.0, max(raw[i][0], ext[i][0]) + TRIM)
+                    raw[i][0] = min(0.0, max(was[i][0], ext[i][0]) + TRIM)
                 else:
-                    raw[i][1] = max(0.0, min(raw[i][1], ext[i][1]) - TRIM)
+                    raw[i][1] = max(0.0, min(was[i][1], ext[i][1]) - TRIM)
         elif k - first < last - k:
             first = max(first, k + 1)
         else:
@@ -504,7 +297,7 @@ def _space(boundary, obstacles, c: PlannerConfig, drivable, keep_out, margins, r
     reach = list(reach_over) + list(unmowed)
     space, fp = build_space(boundary, obstacles, drivable, keep_out, reach, margins_of(
         boundary, obstacles, drivable, keep_out, reach, margins, c), c, True, unmowed, bodies)
-    parts = sorted(polygons(centre_room(space, c)), key=lambda p: -p.area)
+    parts = sorted(polygons(centre_room(space, c, list(drivable) + list(reach_over))), key=lambda p: -p.area)
     if not parts:
         raise PlanningError('drive strip: no room for the mower\'s centre in the area')
     if len(parts) > 1 or parts[0].interiors:
@@ -513,9 +306,9 @@ def _space(boundary, obstacles, c: PlannerConfig, drivable, keep_out, margins, r
     return space, fp, parts[0]
 
 
-def _along(space, room, fp, start, arrives, reach_over=()):
-    """(the samples along the middle line from the entrance, their headings, the sides the body fits within at each,
-    the first and last sample of the strip). reach_over: the navigation areas, turned round in too (driven in)."""
+def _along(space, room, fp):
+    """(the samples along the middle line, their headings, the sides the body fits within at each, the first and last
+    sample of the strip)."""
     # (the middle line of the area there: through a neck the centre's room is too thin for its Voronoi edges)
     lawn = max(polygons(space.free), key=lambda p: p.intersection(room).area)
     pts, heads = samples(middle_line(lawn))
@@ -523,26 +316,57 @@ def _along(space, room, fp, start, arrives, reach_over=()):
     first, last = longest_run(ext)
     if last - first + 1 < LEAST_BACK:
         raise PlanningError('drive strip: the body fits along less than %.1f m of the strip' % (LEAST_BACK * STEP))
-    turning = polygonal(union([space.transit_space] + [clean_polygon(r) for r in reach_over]))
-    if _entrance(pts, heads, first, last, fp.plain, turning, start, arrives):
-        pts, heads, ext = _turned(pts, heads, ext)
-        first, last = len(pts) - 1 - last, len(pts) - 1 - first
     return pts, heads, ext, first, last
 
 
+def _ways_out(space, room, c: PlannerConfig, way: _Way, rows, ext) -> Iterator[_Way]:
+    """way as it is, then ending beside its last track (ext: the entrance's sides, OUT_STEP apart, the closest first),
+    where the body turns on the spot whatever way having backed up to there: the last backing up led over there in an
+    S, as short as it fits (OUT_LONGER)."""
+    yield way
+    seg, end = way.segments[-1], way.poses[-1]
+    poses = way.poses[seg.start:seg.end + 1]
+    left = [0.0] * len(poses)  # (m still to back up)
+    for i in range(len(poses) - 2, -1, -1):
+        left[i] = left[i + 1] + math.hypot(poses[i + 1].x - poses[i].x, poses[i + 1].y - poses[i].y)
+    fp = plan_footprint(_plan(space, room, c, way, rows), blade=False)
+    (ax, ay), (bx, by) = rows[0][0], rows[-1][0]
+    over = (0.5 * (ay + by) - end.y) * math.cos(end.yaw) - (0.5 * (ax + bx) - end.x) * math.sin(end.yaw)
+    for k in range(1, int((ext[1] - ext[0]) / OUT_STEP) + 1):
+        t = math.copysign(k * OUT_STEP, over)
+        x, y = end.x - t * math.sin(end.yaw), end.y + t * math.cos(end.yaw)
+        if not fp.fits_turn(x, y, end.yaw, end.yaw + math.pi, True):
+            continue
+        for more in OUT_LONGER:
+            m = more * max(SHIFT, 0.5 * math.pi * abs(t) / math.tan(S_STEEP))
+            if m > left[0]:
+                break
+            shares = [0.5 + 0.5 * math.cos(math.pi * d / m) if d < m else 0.0 for d in left]
+            led = _backing([(p.x - f * t * math.sin(p.yaw), p.y + f * t * math.cos(p.yaw))
+                            for p, f in zip(poses, shares)])
+            out = _Way(way.step)
+            out.poses, out.segments, out.tags = way.poses[:seg.start + 1], way.segments[:-1], way.tags[:seg.start + 1]
+            out.add(led, way.tags[seg.start:], seg.kind, True, seg.maneuver, way.tags[-1][0], seg.blade)
+            if not _bad(_plan(space, room, c, out, rows), out):
+                yield out
+                break
+
+
 def _fitted(space, room, c: PlannerConfig, pts, heads, raw, first: int, last: int):
-    """(the way over the tracks, the tracks, those left out), narrowed where the body or the blade doesn't fit
-    (_trim, TRIMS rounds at most). PlanningError where it still doesn't."""
+    """(the way over the tracks, the tracks, those left out, the sides of the entrance), narrowed where the body or the
+    blade doesn't fit (_trim, TRIMS rounds at most). PlanningError where it still doesn't."""
     longer: Dict[int, int] = {}
+    front, rear = max(x for x, _ in c.body_outline), -min(x for x, _ in c.body_outline)
     for _ in range(TRIMS + 1):
-        ext = smoothed(raw)  # (once from what the body fits at, narrowed: without the kinks narrowing makes)
+        # (once from what the body fits at, narrowed: without the kinks narrowing makes)
+        ext = smoothed(raw, front, rear)
         rows = tracks(pts, heads, ext, first, last, c.lane_spacing)
-        way, skipped = assemble(rows, c.mow_reverse, c.waypoint_spacing, longer)
+        way, skipped = assemble(rows, c.mow_reverse, c.waypoint_spacing, longer, front)
         if not way.poses:
             raise PlanningError('drive strip: no track long enough to back up along')
         bad = _bad(_plan(space, room, c, way, rows), way)
         if not bad:
-            return way, rows, skipped
+            return way, rows, skipped, ext[first]
         for j in {j for j, k in bad if k == S_TAG}:  # (an S too steep there: flatter)
             longer[j] = longer.get(j, 0) + S_LONGER
         first, last = _trim(raw, ext, [(j, k) for j, k in bad if k != S_TAG], len(rows), first, last)
@@ -566,8 +390,22 @@ def planned(boundary, obstacles, cfg: PlannerConfig, start, drivable=(), keep_ou
         raise PlanningError('drive strip: no leftovers planned (the tracks go in and out only)')
     c = used(cfg)
     space, fp, room = _space(boundary, obstacles, c, drivable, keep_out, margins, reach_over, unmowed, bodies)
-    pts, heads, ext, first, last = _along(space, room, fp, start, arrives, reach_over)
-    way, rows, skipped = _fitted(space, room, c, pts, heads, ext, first, last)
+    along, stays = _along(space, room, fp), []
+    for flip in _entrances(*along[:2], *along[3:], fp.plain, _turning_space(space, reach_over), start, arrives):
+        way, rows, skipped, ext = _fitted(space, room, c, *(_turned(*along) if flip else along))
+        for out in _ways_out(space, room, c, way, rows, ext):
+            plan = _entered(space, room, cfg, c, out, rows, skipped)
+            if gets_off(plan, arrives):
+                return dataclasses.replace(plan, stats=dict(plan.stats, planning_time=time.perf_counter() - t0))
+        stays.append(way.poses[-1])
+    # (as any plan: unmowed rather than a turn with no room or a mower that stays there, mkay 24.11.)
+    raise PlanningError('drive strip: no way out again: backed out to the entrance the mower doesn\'t get away from '
+                        'there forwards, its front still in the strip, at ' + ', '.join(
+                            '(%.2f, %.2f)' % (p.x, p.y) for p in stays))
+
+
+def _entered(space, room, cfg: PlannerConfig, c: PlannerConfig, way: _Way, rows, skipped: List[int]) -> CoveragePlan:
+    """The strip's plan along way (see planned; c: cfg as used)."""
     longest = max(path_length(way.poses[s.start:s.end + 1]) for s in way.segments if s.reverse)
     if longest > BACK_OUT_MAX:  # (as far as back_out backs up)
         raise PlanningError('drive strip: %.1f m to back up along, %.0f m at most: split the area' % (
@@ -581,15 +419,17 @@ def planned(boundary, obstacles, cfg: PlannerConfig, start, drivable=(), keep_ou
     warnings += ['drive strip: track %d of %d left out (too short for the S onto it or to back up along)' % (
         j + 1, len(rows)) for j in skipped]
     own = dataclasses.replace(cfg, body_fit=True, spin_margin=c.spin_margin)
-    plan = _plan(space, room, own, way, rows, warnings=warnings)
-    left = space.free.difference(_mowed(plan))
+    plan = _plan(space, room, own, way, rows)
+    left, lawn = space.free.difference(_mowed(plan)).area, space.free.area
+    if left > LEFT_SAID * lawn:
+        warnings.append('drive strip: %.1f of %.1f m2 left, the blade gets no closer to the edges there' % (
+            left, lawn))
     back = sum(path_length(way.poses[s.start:s.end + 1]) for s in way.segments if s.reverse)
     told = {'tracks': len(rows), 'left_out': [j + 1 for j in skipped],
-            'entrance': [round(rows[0][0][0], 3), round(rows[0][0][1], 3)], 'left_m2': round(left.area, 3)}
+            'entrance': [round(rows[0][0][0], 3), round(rows[0][0][1], 3)], 'left_m2': round(left, 3)}
     turns = {'turns_' + k: 0 for k in ('u_turn', 'bulb', 'detour', 'pivot', 'fallback')}  # (every plan's stats)
-    return dataclasses.replace(plan, stats=dict(
-        plan.stats, **turns, loops=0, cells=0, area=space.free.area, edge_slots=len(space.slots), timings={},
-        planning_time=time.perf_counter() - t0,
+    return dataclasses.replace(plan, warnings=warnings, stats=dict(
+        plan.stats, **turns, loops=0, cells=0, area=lawn, edge_slots=len(space.slots), timings={}, planning_time=0.0,
         chosen={'lane_spacing': round(c.lane_spacing, 4), 'perimeter_passes': 0, 'mode': 'fixed'},
         drive='strip', lanes=len(rows) - len(skipped), backing_m=back, strip=told))
 

@@ -930,6 +930,31 @@ def test_drive_strip_planned(make):
     plan = next(reversed(node.core.plans.values()))[0]
     assert plan.stats['drive'] == 'strip' and plan.stats['strip']['tracks'] >= 3 and 'lanes at' in res.message
 
+
+@fake_only
+@pytest.mark.real_planner
+@pytest.mark.parametrize('wide, planned', [(1.2, True), (1.0, True), (0.8, False)])
+def test_drive_strip_way_home(make, wide, planned):
+    """A strip with hard edges: where ~/plan_transit gets home from its last pose it's planned, else refused, why."""
+    node = make(drive_strip=True, edges='hard')
+    strip = [(0.0, 0.0), (6.0, 0.0), (6.0, wide), (0.0, wide)]
+    yard = [(-4.0, -3.0), (0.0, -3.0), (0.0, 4.0), (-4.0, 4.0)]
+    send_map(node, {'areas': [
+        {'id': 'yard', 'outline': ring(yard), 'properties': {'name': 'Yard', 'type': 'nav'}},
+        {'id': 's', 'outline': ring(strip),
+         'properties': {'name': 'Strip', 'type': 'mow', 'planner': {'drive': 'strip'}}}],
+        'docking_stations': [{'id': 'd', 'position': {'x': -2.0, 'y': 0.0}, 'heading': 0.0}]})
+    request = PlanCoverage.Request(boundary=polygon(strip), use_start_pose=True, start_pose=pose(-2.0, 0.5, 0.0))
+    res = node._on_plan_coverage(request, PlanCoverage.Response())
+    assert res.success == planned, res.message
+    if not planned:
+        assert res.code == 'NO_PLAN' and 'drive strip: no way out again' in res.message
+        return
+    end = next(reversed(node.core.plans.values()))[0].poses[-1]
+    way = transit(node, (end.x, end.y, end.yaw), (-2.0, 0.5, 0.0), (strip, yard), ())
+    assert way.success, way.message
+
+
 @fake_only
 def test_recorded_loop_with_or_without_the_recording_body(make, planned):
     """recorded_loop on MowBite OS on every area (mkay 01.12.): one without recorded_body as recorded with this mower

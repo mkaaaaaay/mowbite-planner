@@ -46,6 +46,8 @@ ARRIVE_ASKS = 400
 START_UNREACHABLE = 'start unreachable: '
 # m of path a section backs up out of a dead end at most (back_out; further: it ends earlier)
 BACK_OUT_MAX = 30.0
+# gets_off, m
+OFF_BACK = (1.5, 2.5)
 
 Arrives = Callable[[Pose2D, Optional[Pose2D]], bool]  # (pose, came_from); pose.yaw None: there facing any way
 
@@ -420,6 +422,25 @@ def backed_out(plan: CoveragePlan) -> CoveragePlan:
                         'place it does: at ' + ', '.join(f'({x:.2f}, {y:.2f})' for x, y in stuck))
     out = dataclasses.replace(plan, stats=stats, warnings=warnings)
     return _rebuilt(out, cut, backs) if backs or cut else out
+
+
+def gets_off(plan: CoveragePlan, arrives: Optional[Arrives]) -> bool:
+    """Whether the robot gets away driving forwards from plan's last pose, having backed up to it with the blade off
+    (drive strip): its body turning on the spot there whatever way, or as arrives says (its leaves(to, came_from) where
+    it has one: as the robot drives home, turning away first where no way leaves there) to where it does, closest to
+    OFF_BACK m behind it."""
+    p, fp = plan.poses[-1], plan_footprint(plan, blade=False)
+    if fp is None or fp.fits_turn(p.x, p.y, p.yaw, p.yaw + math.pi, True):
+        return True
+    room = Footprint(fp.space.buffer(-fp.spin_margin, QUAD_SEGS), fp.corners).anywhere
+    if arrives is None or room.is_empty:
+        return False
+    leaves = getattr(arrives, 'leaves', arrives)
+    behind = (nearest_points(room, Point(p.x - d * math.cos(p.yaw), p.y - d * math.sin(p.yaw)))[0] for d in OFF_BACK)
+    try:
+        return any(leaves(Pose2D(q.x, q.y, None), p) for q in behind)
+    except _Spent:
+        return False
 
 
 def _first_reached(poses: List[Pose2D], a: int, last: int, gets_to: Callable[[Pose2D], bool]) -> Optional[int]:

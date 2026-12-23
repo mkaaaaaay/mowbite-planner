@@ -12,11 +12,12 @@ from shapely.geometry import Point, Polygon
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, '..'), HERE]
 
-from mowbite_planner import PlannerConfig, PlanningError, plan_coverage, strip  # noqa: E402
+from mowbite_planner import PlannerConfig, PlanningError, plan_coverage, strip, striplines  # noqa: E402
 from mowbite_planner.backing import WHY  # noqa: E402
 from mowbite_planner.config import LANE, TRANSIT  # noqa: E402
 from mowbite_planner.export import plan_pieces  # noqa: E402
 from mowbite_planner.report import check_plan  # noqa: E402
+from mowbite_planner.sweep import plan_footprint  # noqa: E402
 from planrules import check_invariants  # noqa: E402
 
 BODY = dict(robot_width=0.40, robot_front=0.43, robot_rear=0.14, mower_width=0.18, blade_ahead=0.185)
@@ -128,6 +129,71 @@ def test_refused():
         CFG.with_overrides({'mow_reverse': True})
 
 
+# the Tron, a strip with hard edges off a yard
+TRON = PlannerConfig(robot_width=0.47, robot_front=0.60, robot_rear=0.12, mower_width=0.22, blade_ahead=0.23,
+                     turn_radius=0.44, edges='hard', drive='strip')
+YARD = [(-4.0, -3.0), (0.0, -3.0), (0.0, 4.0), (-4.0, 4.0)]
+
+
+def walled(wide, arrives=lambda p, came_from: True, **more):
+    area = [(0.0, 0.0), (12.0, 0.0), (12.0, wide), (0.0, wide)]
+    return plan_coverage(area, [], dataclasses.replace(TRON, **more), (-2.0, 0.5, 0.0), drivable=[YARD],
+                         arrives=arrives)
+
+
+@pytest.mark.parametrize('wide, left', [(0.9, 0.5), (1.2, 0.43), (1.6, 0.35)])
+def test_hard_edges_wide_as_they_go(wide, left):
+    """Hard edges: a place the body doesn't fit at narrows the tracks there only, not all along (0.76, 0.64 and 0.51 of
+    the lawn left then, 0.45, 0.37 and 0.29 is as good as it gets); what's left is said."""
+    plan = walled(wide)
+    report = check_plan(plan)
+    assert not report['body_out'] and not report['blade_over']
+    assert plan.stats['strip']['left_m2'] < left * 12.0 * wide
+    assert any('m2 left' in w for w in plan.warnings)
+    middle = [p.y for s in plan.segments if s.kind == LANE for p in plan.poses[s.start:s.end + 1] if 5.5 < p.x < 6.5]
+    assert max(middle) - min(middle) > 0.8 * (wide - 0.47 - 0.1)
+
+
+def test_shares():
+    """An S's nose, front m ahead along it, gets no further across than the S does."""
+    for m, flat in ((26, 12), (40, 20)):
+        shares = striplines._shares(m, flat, 0.6)
+        assert shares[0] == 0.0 and shares[-1] == 1.0 and shares == sorted(shares)
+        assert all(a + 0.6 * (b - a) / striplines.STEP < 1.03 for a, b in zip(shares, shares[1:]))
+
+
+def test_perimeter_offset():
+    """perimeter_offset keeps the tracks that far off the strip's edges, not off where it opens onto the lawn; none
+    set: as before; too much for it: no plan, said."""
+    area = [(0.0, 0.0), (8.0, 0.0), (8.0, 1.6), (0.0, 1.6)]
+    off, plain = plan_of(area, perimeter_offset=0.3), plan_of(area)
+    ys = [[q.y for q in p.poses] for p in (off, plain)]
+    assert min(ys[0]) >= 0.299 and max(ys[0]) <= 1.301 and min(ys[1]) < 0.1 and max(ys[1]) > 1.5
+    assert max(q.x for q in off.poses) <= 7.701 and off.stats['strip']['entrance'][0] < 0.3
+    with pytest.raises(PlanningError, match='too narrow for a first loop 0.45 m inside'):
+        plan_of(perimeter_offset=0.45)
+
+
+def test_a_way_out():
+    """At its last pose, backed out to the entrance, the body turns on the spot (off its last track, where it doesn't
+    there), or the robot gets away as it drives home (arrives.leaves); else no plan."""
+    plan = plan_of()
+    end, fp = plan.poses[-1], plan_footprint(plan, blade=False)
+    assert fp.fits_turn(end.x, end.y, end.yaw, end.yaw + math.pi, True)
+    with pytest.raises(PlanningError, match='drive strip: no way out again'):
+        walled(0.8, None)
+    asked = []
+
+    def arrives(p, came_from):
+        return True
+    arrives.leaves = lambda to, p: asked.append((to, p)) or False
+    with pytest.raises(PlanningError, match='no way out again.* at \\(0'):
+        walled(0.8, arrives)
+    assert asked and all(to.yaw is None and to.x < -0.5 and 0.0 < p.x < 0.5 for to, p in asked)
+    arrives.leaves = lambda to, p: True
+    assert walled(0.8, arrives).stats['strip']['tracks'] == 3
+
+
 def test_turned_round_in_a_navigation_area():
     """The entrance's room to turn round may lie in a navigation area (reach_over: the robot drives there) as in a
     drivable one: the Tron's body (its outline) off a yard, turning round in the strip itself not; without the yard no
@@ -137,7 +203,7 @@ def test_turned_round_in_a_navigation_area():
                                         (0.54, -0.235), (0.605, -0.15)], drive='strip')
     area = [(1.0, -0.45), (4.0, -0.45), (4.0, 0.45), (1.0, 0.45)]
     yard = [(-1.5, -1.5), (1.2, -1.5), (1.2, 1.5), (-1.5, 1.5)]
-    plan = plan_coverage(area, [], tron, (0.0, 0.0, 0.0), reach_over=[yard])
+    plan = plan_coverage(area, [], tron, (0.0, 0.0, 0.0), reach_over=[yard], arrives=lambda p, came_from: True)
     assert plan.stats['strip']['tracks'] >= 3 and plan.stats['strip']['entrance'][0] < 1.2
     for key in ('planning_time', 'turns_u_turn', 'turns_bulb', 'turns_detour', 'turns_pivot', 'turns_fallback',
                 'path_length', 'lane_length', 'perimeter_length', 'turn_length', 'transit_length', 'lanes', 'chosen'):

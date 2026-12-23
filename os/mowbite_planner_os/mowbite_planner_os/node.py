@@ -591,14 +591,14 @@ class OsNode(base.MowbitePlannerNode):
             k = next(i for i, q in enumerate(t.poses) if math.hypot(q.x - end.x, q.y - end.y) <= t.goal_outside + 1e-6)
             return not [i for i in body[0].bad_poses(t.poses[max(0, k - 1):]) if i or not k]
 
-        def way(start, p: Pose2D, max_outside: float) -> bool:
+        def way(start, p: Pose2D, max_outside: float, **more) -> bool:
             if ways[0] >= ARRIVE_WAYS:
                 raise _Spent()
             ways[0] += 1
             goal = (p.x, p.y) if p.yaw is None else (p.x, p.y, p.yaw)
             try:
                 return fits(plan_transit(start, goal, areas, away, cfg, max_outside=max_outside, margins=margin_of,
-                                         **({'bodies': bodies} if bodies else {})))
+                                         **({'bodies': bodies} if bodies else {}), **more))
             except PlanningError:
                 return False
 
@@ -627,6 +627,8 @@ class OsNode(base.MowbitePlannerNode):
                         froms.append((q.x, q.y))
                 far *= 0.5
             return any(way((x, y, math.atan2(p.y - y, p.x - x)), p, ARRIVE_OUTSIDE) for x, y in froms)
+        # (drive strip's way out, as ~/plan_transit has it: starts.gets_off)
+        gets_to.leaves = lambda to, p: way((p.x, p.y, p.yaw), to, ARRIVE_OUTSIDE, turn_off=True)
         # (a plan kept with other code isn't taken)
         gets_to.key = {'os': os_code()}
         return gets_to
