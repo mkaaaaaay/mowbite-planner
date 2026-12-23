@@ -378,8 +378,9 @@ def _round_tries(poses: List[Pose2D], ends) -> Iterator[Tuple[int, int, float, f
     """loop_round's tries in their order: (j0, j1, radius, turning at most) of a Dubins' way from pose j0 to pose j1,
     each pair's LOOP_ROUND radii, the widest first, LOOP_ROUND_TRIES at most (but a pair's radii all)."""
     tries = 0
+    bends = [angle_diff(a.yaw, b.yaw) for a, b in zip(poses, poses[1:])] if ends else []
     for _, j0, j1 in ends:
-        turn = sum(angle_diff(poses[k].yaw, poses[k + 1].yaw) for k in range(j0, j1))
+        turn = sum(bends[j0:j1])
         for r in LOOP_ROUND:
             tries += 1
             yield j0, j1, r, turn + 0.5 * math.pi

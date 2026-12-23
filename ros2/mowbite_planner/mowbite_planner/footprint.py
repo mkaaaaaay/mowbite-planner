@@ -19,6 +19,10 @@ try:  # shapely 2 tests points without making a geometry of each and bodies all 
     import numpy
     from shapely import (contains_xy, convex_hull, covers, distance, get_coordinates, linestrings, points, polygons,
                          segmentize)
+    # (what shapely wraps round these only keeps other threads off arrays of geometries, here made for the call: a tenth
+    # to a fourth of it)
+    contains_xy, convex_hull, covers, linestrings, polygons = (
+        getattr(f, '__wrapped__', f) for f in (contains_xy, convex_hull, covers, linestrings, polygons))
     contains_points = None
 except ImportError:  # shapely 1.7 (ROS Noetic)
     contains_xy = None
@@ -59,6 +63,8 @@ POSES_KEPT = 100000
 # poses_fit and all_fit: every SCOUT-th pose (of those not turning on the spot) looked at first, one of them out and
 # the whole is: most ways that don't fit are found so with a part of the work, the answer the same
 SCOUT = 4
+# bodies whose corners all together are this many at most are worked out one by one (numpy takes as long for 1 as for 100)
+FEW_CORNERS = 100
 # m, with shapely 1.7 squares of the map this big are looked up once whether all of them lies in a _Zone
 CELL = 0.1
 # m, with shapely 2 a _Zone knows of every square this big at once whether all of it lies in it
@@ -79,22 +85,31 @@ class _Zone:
         self.geom = geom
         self.prepared = prep(geom)  # (shapely 2 prepares geom itself)
         self._cells: dict = {}
-        self._squares = None
+        self._look = None
 
     def has(self, x: float, y: float) -> bool:
         # (a point looked up takes about as long as checking the body: whether its square of the map lies all in it)
         if contains_xy is not None:
-            if self._squares is None:
-                self._squares = self._raster()
-            x0, y0, nx, ny, inside = self._squares
-            i, j = math.floor((x - x0) / RASTER), math.floor((y - y0) / RASTER)
-            return 0 <= i < nx and 0 <= j < ny and inside[j * nx + i] == 1
+            return self.look()(x, y)
         key = (math.floor(x / CELL), math.floor(y / CELL))
         inside = self._cells.get(key)
         if inside is None:
             square = box(key[0] * CELL, key[1] * CELL, (key[0] + 1) * CELL, (key[1] + 1) * CELL)
             inside = self._cells[key] = self.prepared.covers(square)
         return inside
+
+    def look(self):
+        """has of its own from now on, without the way there (shapely 2; millions of points a plan)."""
+        if self._look is not None:
+            return self._look
+        x0, y0, nx, ny, inside = self._raster()
+        floor = math.floor
+
+        def has(x: float, y: float) -> bool:
+            i, j = floor((x - x0) / RASTER), floor((y - y0) / RASTER)
+            return 0 <= i < nx and 0 <= j < ny and inside[j * nx + i] == 1
+        self._look = self.has = has
+        return has
 
     def _raster(self):
         # (x0, y0, nx, ny, of every RASTER square row by row 1 where all of it lies in the zone): none near its edge,
@@ -143,6 +158,7 @@ class Blade:
         # a centre outside this, the blade's off them whichever way it faces
         self.near = away.buffer((half + math.hypot(ahead, left)) / KEEP_OFF, 4)
         self._near = prep(self.near)
+        self._box = self.near.bounds
 
     @classmethod
     def of(cls, away, cfg) -> Optional['Blade']:
@@ -185,11 +201,12 @@ class Blade:
 
     def off(self, poses: Sequence[Tuple[float, float, float]]) -> List[bool]:
         """For each (x, y, yaw) of poses: whether the blade's off the areas there."""
-        if not poses:
-            return []
-        near = self._near_at([p[0] for p in poses], [p[1] for p in poses])
-        out = [not n for n in near]
-        which = [k for k, n in enumerate(near) if n]
+        x0, y0, x1, y1 = self._box  # (mostly none of them is anywhere near)
+        which = [k for k, p in enumerate(poses) if x0 <= p[0] <= x1 and y0 <= p[1] <= y1]
+        out = [True] * len(poses)
+        if which:
+            near = self._near_at([poses[k][0] for k in which], [poses[k][1] for k in which])
+            which = [k for k, n in zip(which, near) if n]
         if which:
             xs, ys, owner = [], [], []
             for k in which:
@@ -363,13 +380,39 @@ class Footprint:
     def fits_pose(self, x: float, y: float, yaw: float) -> bool:
         key = (x, y, yaw)
         got = self._pose_kept.get(key)
-        if got is None:
-            if len(self._pose_kept) >= POSES_KEPT:
-                self._pose_kept.clear()
-            got = self._pose_kept[key] = self._safe_at(x, y) or (
-                self._halves_at(x, y, yaw) or self._space.covers(self.body(x, y, yaw))) and \
-                (self.blade is None or self.blade.off([key])[0])
-        return got
+        return self.fitting([key]) == 1 if got is None else got
+
+    def fitting(self, poses: Sequence[Tuple[float, float, float]]) -> int:
+        """At how many of poses ((x, y, yaw), one after the other) fits_pose before the first where it doesn't."""
+        kept = self._pose_kept
+        new = [p for p in poses if p not in kept]
+        if new:
+            if len(kept) + len(new) > POSES_KEPT:
+                kept.clear()
+                new = list(poses)
+            safe = [self._safe_at(x, y) for x, y, _ in new]
+            fit = [s or self._halves_at(*p) for s, p in zip(safe, new)]
+            rest = [p for p, f in zip(new, fit) if not f]
+            if rest:
+                ok = iter(self._covered(rest, [math.cos(p[2]) for p in rest], [math.sin(p[2]) for p in rest]))
+                fit = [f or next(ok) for f in fit]
+            kept.update(zip(new, self._blade_off(new, fit, safe)))
+        return next((n for n, p in enumerate(poses) if not kept[p]), len(poses))
+
+    def _covered(self, poses: Sequence[Tuple[float, float, float]], cos: List[float], sin: List[float]) -> List[bool]:
+        """Whether the body lies in the space at each (x, y, yaw) of poses, the cos and sin of yaw given."""
+        if contains_xy is None:
+            return [self._space.covers(self.body(*p)) for p in poses]
+        n, m = len(poses), len(self.corners)
+        if n * m <= FEW_CORNERS:
+            corners = numpy.array([[(x + c * dx - s * dy, y + s * dx + c * dy) for dx, dy in self.corners]
+                                   for (x, y, _), c, s in zip(poses, cos, sin)])
+        else:
+            x, y = numpy.array([p[:2] for p in poses]).T[:, :, None]
+            (dx, dy), c, s, corners = self._xy, numpy.array(cos)[:, None], numpy.array(sin)[:, None], \
+                numpy.empty((n, m, 2))
+            corners[..., 0], corners[..., 1] = x + c * dx - s * dy, y + s * dx + c * dy
+        return covers(self.space, polygons(corners)).tolist()  # (prep() in __init__ prepared space)
 
     def fit(self, poses: Sequence, on_turn: OnTurn = False) -> List[bool]:
         """fits_pose for each of the poses (with .x, .y, .yaw), on a turn between lanes (on_turn) spin_margin further
@@ -396,15 +439,15 @@ class Footprint:
     def _fit(self, poses: List[Tuple[float, float, float]]) -> List[bool]:
         # (fit of each (x, y, yaw), none twice)
         if contains_xy is not None:
-            fit = [self._safe_at(x, y) or self._halves_at(x, y, yaw) for x, y, yaw in poses]
+            has = self._safe.look() if self._safe is not None else None
+            safe = [has(x, y) for x, y, _ in poses] if has is not None else [False] * len(poses)
+            fit = [s or self._halves_at(*p) for s, p in zip(safe, poses)] if self._halves is not None else list(safe)
             rest = [p for p, f in zip(poses, fit) if not f]
             if rest:
-                x, y, yaw = (column[:, None] for column in numpy.array(rest).T)
-                (dx, dy), c, s = self._xy, numpy.cos(yaw), numpy.sin(yaw)
-                corners = numpy.stack([x + c * dx - s * dy, y + s * dx + c * dy], -1)
-                ok = iter(covers(self.space, polygons(corners)).tolist())  # (prep() above prepared space)
+                yaw = numpy.array(rest).T[2][:, None]
+                ok = iter(self._covered(rest, numpy.cos(yaw)[:, 0].tolist(), numpy.sin(yaw)[:, 0].tolist()))
                 fit = [f or next(ok) for f in fit]
-            return self._blade_off(poses, fit)
+            return self._blade_off(poses, fit, safe)
         if contains_points is None:
             return [self.fits_pose(*p) for p in poses]
         x, y, yaw = numpy.array(poses).T
@@ -414,11 +457,15 @@ class Footprint:
             fit |= self._halves.inside(x + c * front, y + s * front) & self._halves.inside(x + c * rear, y + s * rear)
         return self._blade_off(poses, [f or self._space.covers(self.body(*p)) for f, p in zip(fit.tolist(), poses)])
 
-    def _blade_off(self, poses: List[Tuple[float, float, float]], fit: List[bool]) -> List[bool]:
-        """fit, where the body fits out of the safe zone the blade off the areas not to mow too."""
+    def _blade_off(self, poses: List[Tuple[float, float, float]], fit: List[bool],
+                   safe: Optional[List[bool]] = None) -> List[bool]:
+        """fit, where the body fits out of the safe zone (safe: which are in it) the blade off the areas not to mow
+        too."""
         if self.blade is None:
             return fit
-        which = [k for k, f in enumerate(fit) if f and not self._safe_at(poses[k][0], poses[k][1])]
+        if safe is None:
+            safe = [self._safe_at(x, y) for x, y, _ in poses]
+        which = [k for k, f in enumerate(fit) if f and not safe[k]]
         for k, off in zip(which, self.blade.off([poses[k] for k in which])):
             fit[k] = off
         return fit
@@ -458,7 +505,9 @@ class Footprint:
     def spins(self, poses: Sequence, i: int) -> bool:
         """Whether the mower turns on the spot at pose i: it arrives facing the way the pose before points and
         leaves facing pose i's way."""
-        return i > 0 and angle_diff(poses[i].yaw, poses[i - 1].yaw) > SPIN
+        # (hardly turned, which most aren't: seen without the function calls)
+        return i > 0 and not -0.5 * SPIN < poses[i][2] - poses[i - 1][2] < 0.5 * SPIN and \
+            angle_diff(poses[i].yaw, poses[i - 1].yaw) > SPIN
 
     @staticmethod
     def _on_turn(poses: Sequence, on_turn: OnTurn) -> List[bool]:

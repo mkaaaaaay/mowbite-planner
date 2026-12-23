@@ -39,10 +39,6 @@ TRACE_BLEND = 0.21
 TRACE_CHAMFER = 1.0
 TRACE_CHAMFER_STEP = 0.05
 TRACE_CORNER_TURN = math.radians(30.0)
-# a whole ring: its end blended into its start (it comes back to it a few mm off) over TRACE_CLOSE m, where in its
-# first TRACE_MATCH m
-TRACE_CLOSE = 0.3
-TRACE_MATCH = 3.0
 # rad a pose handed on turns at most from the one before (more would be a turn on the spot there), and faces at most
 # that far off the way to the next one
 TRACE_KEEP_TURN = math.radians(10.0)
@@ -105,7 +101,8 @@ class _Mend:
                     (only is None or only(self.loop[i]))]
         self.ring = _Ring([(p.x, p.y) for p in self.loop])
         self.fits, self.inside = footprint.fits_pose, inside
-        self.driver = _Driver(self.ring, self.fits, inside)
+        self.fitting = footprint.fitting
+        self.driver = _Driver(self.ring, self.fitting, inside)
 
     def anew(self, s: int, k: int) -> Tuple[Optional[Tuple[int, int, List[Pose2D]]], int]:
         """The way anew from pose s past the places from bad[k] on that it passes (and back onto the loop): ((from, to,
@@ -136,7 +133,7 @@ class _Mend:
             blend = _blended(ring, p, uu)
             # (onto it before its end: past that it'd be on its start again, a step back)
             if uu + TRACE_STEP * len(blend) > at[n] - TRACE_STEP or \
-                    not all(self.fits(q.x, q.y, q.yaw) for q in blend) or \
+                    self.fitting([(q.x, q.y, q.yaw) for q in blend]) < len(blend) or \
                     not all(self.inside([q.x for q in blend], [q.y for q in blend])):
                 return None
             ps += blend
@@ -181,8 +178,8 @@ class _Mend:
         # (the way out: the driver keeping off what's taken too)
         driver, drives = self.driver, 0
         if taken is not None:
-            driver = _Driver(ring, self.fits, lambda xs, ys: [bool(a) and not b for a, b in zip(self.inside(xs, ys),
-                                                                                                taken(xs, ys))])
+            driver = _Driver(ring, self.fitting, lambda xs, ys: [
+                bool(a) and not b for a, b in zip(self.inside(xs, ys), taken(xs, ys))])
 
         # (the tip: the deepest pose of it, the places' first at the earliest)
         tip = max(max(range(a, b + 1), key=lambda i: deep(loop[i].x, loop[i].y)), first)
@@ -448,68 +445,6 @@ def _thinned(poses: List[Pose2D], step: float) -> List[Pose2D]:
     if kept[-1] is not poses[-1]:
         kept.append(poses[-1])
     return kept
-
-
-def _start(ring: _Ring, fits) -> Optional[float]:
-    """Where to start a whole ring: of the places every 5 cm where the body fits facing along, the straightest (the
-    least turning within TRACE_LOOK either side)."""
-    best = None
-    for i in range(int(ring.length / 0.05)):
-        u = i * 0.05
-        x, y = ring.at(u)
-        bend = abs(normalize_angle(ring.heading(u + TRACE_LOOK) - ring.heading(u - TRACE_LOOK)))
-        if (best is None or bend < best[0] - 1e-9) and fits(x, y, ring.heading(u)):
-            best = (bend, u)
-    return None if best is None else best[1]
-
-
-def traced(pts: Sequence[XY], fits, step: float, hole: bool = False) -> Optional[List[Pose2D]]:
-    """The loop round pts (closed, the way it's to be driven) driven as the mower would all the way round (see
-    _Driver), its poses `step` apart (closer where it turns), the last one the first again. None where it gets stuck
-    or there's nowhere to start."""
-    ring = _Ring(pts)
-    if ring.length < 4.0 * TRACE_LOOK:
-        return None
-    u = _start(ring, fits)
-    if u is None:
-        return None
-    x, y = ring.at(u)
-    goal = ring.length + TRACE_MATCH + 2.0 * TRACE_LOOK
-    got = _Driver(ring, fits, _inside(pts, hole)).drive(
-        Pose2D(x, y, ring.heading(u)), u, lambda ps, along: len(ps) - 1 if len(ps) * TRACE_STEP >= goal else None,
-        goal + 2.0 * TRACE_STEP)
-    return None if got is None else _closed(got[0], fits, step)
-
-
-def _closed(poses: List[Pose2D], fits, step: float) -> Optional[List[Pose2D]]:
-    """The loop of the poses driven round once and on: from the pose of its first TRACE_MATCH m the last ones come back
-    to closest, round to there, the end blended into it; see _thinned."""
-    n = len(poses)
-    span = int(TRACE_MATCH / TRACE_STEP) + 1
-    best = None
-    for i in range(0, min(n, span)):
-        for k in range(max(i + 1, n - 2 * span), n):
-            d = math.hypot(poses[k].x - poses[i].x, poses[k].y - poses[i].y) + \
-                0.05 * abs(normalize_angle(poses[k].yaw - poses[i].yaw))
-            if best is None or d < best[0]:
-                best = (d, i, k)
-    if best is None:
-        return None
-    _, i, k = best
-    loop = poses[i:k + 1]
-    dx, dy = poses[i].x - poses[k].x, poses[i].y - poses[k].y
-    m = min(len(loop) - 1, int(TRACE_CLOSE / TRACE_STEP))
-    blended = list(loop)
-    for j in range(len(loop) - m, len(loop)):
-        f = (j - (len(loop) - m - 1)) / m
-        blended[j] = Pose2D(loop[j].x + f * dx, loop[j].y + f * dy, loop[j].yaw)
-    for j in range(len(loop) - m - 1, len(loop) - 1):
-        a, b = blended[j], blended[j + 1]
-        blended[j] = Pose2D(a.x, a.y, math.atan2(b.y - a.y, b.x - a.x))
-    blended[-1] = Pose2D(poses[i].x, poses[i].y, poses[i].yaw)
-    if all(fits(p.x, p.y, p.yaw) for p in blended[len(loop) - m - 1:]):
-        loop = blended
-    return _thinned(loop, step)
 
 
 def turned_to(loop: List[Pose2D], target: XY) -> List[Pose2D]:

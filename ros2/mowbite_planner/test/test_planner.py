@@ -1453,7 +1453,8 @@ def test_trace_gets_back_onto_a_loop_before_its_end():
     poses.append(poses[0])
     # (the body doesn't fit at (3, 1.5) only: the loop's opened across from there, the place half way round)
     fp = types.SimpleNamespace(fit=lambda ps: [math.hypot(p.x - 3.0, p.y - 1.5) > 0.02 for p in ps],
-                               fits_turn=lambda *a: True, spins=lambda ps, i: False, fits_pose=lambda *a: True)
+                               fits_turn=lambda *a: True, spins=lambda ps, i: False, fits_pose=lambda *a: True,
+                               fitting=len)
     mend = trace._Mend(poses, fp, lambda xs, ys: [True] * len(xs) if isinstance(xs, list) else True)
     n, at = mend.n, mend.at
     assert len(mend.bad) == 1 and 5.0 < at[mend.bad[0]] < 7.0
@@ -2133,7 +2134,8 @@ def test_body_fit_late_start_left_out(monkeypatch):
     cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.0))
     lawn, dock = rect(0, 0, 10, 6), (5, -0.3, 0.0)
     planned = plan_coverage(lawn, [], dataclasses.replace(cfg, body_fit=False), start=dock, end=dock[:2])
-    fits_pose, fit, is_free = Footprint.fits_pose, Footprint.fit, TransitPlanner.is_free
+    fits_pose, fitting, fit = Footprint.fits_pose, Footprint.fitting, Footprint.fit
+    is_free = TransitPlanner.is_free
     # (where it turns whatever way it faces closest to where it would start)
     room = plan_footprint(planned).turning.anywhere.intersection(planned.transit_space)
     q = nearest_points(room, Point(planned.poses[0].x, planned.poses[0].y))[0]
@@ -2143,6 +2145,8 @@ def test_body_fit_late_start_left_out(monkeypatch):
         head = {(p.x, p.y, p.yaw) for p in planned.poses[:k]}  # the body doesn't fit there
         monkeypatch.setattr(Footprint, 'fits_pose', lambda fp, x, y, yaw: (x, y, yaw) not in head
                             and fits_pose(fp, x, y, yaw))
+        monkeypatch.setattr(Footprint, 'fitting', lambda fp, poses: next(
+            (n for n, p in enumerate(poses) if p in head or not fitting(fp, [p])), len(poses)))
         monkeypatch.setattr(Footprint, 'fit', lambda fp, poses, on_turn=False: [
             f and (p.x, p.y, p.yaw) not in head for f, p in zip(fit(fp, poses, on_turn), poses)])
         monkeypatch.setattr(TransitPlanner, 'is_free', lambda t, pts: (lead is True or all(
@@ -2710,8 +2714,10 @@ def test_body_fit_ends_before(monkeypatch, lead):
         monkeypatch.setattr(TransitPlanner, 'is_free', lambda t, pts: all(
             math.hypot(x - q.x, y - q.y) > 1e-6 for x, y in pts) and is_free(t, pts))
         monkeypatch.setattr(bodyfit, 'FIT_SPOTS', FIT_SPOTS if lead else 1)
-    fits_pose, fit = Footprint.fits_pose, Footprint.fit
+    fits_pose, fitting, fit = Footprint.fits_pose, Footprint.fitting, Footprint.fit
     monkeypatch.setattr(Footprint, 'fits_pose', lambda fp, x, y, yaw: not bad(x, y, yaw) and fits_pose(fp, x, y, yaw))
+    monkeypatch.setattr(Footprint, 'fitting', lambda fp, poses: next(
+        (n for n, p in enumerate(poses) if bad(*p) or not fitting(fp, [p])), len(poses)))
     monkeypatch.setattr(Footprint, 'fit', lambda fp, poses, on_turn=False: [
         f and not bad(p.x, p.y, p.yaw) for f, p in zip(fit(fp, poses, on_turn), poses)])
     config._FITTED.clear()
@@ -2827,8 +2833,10 @@ def test_body_fit_tries_grow_with_the_area(monkeypatch):
     def bad(x, y, yaw):
         return (x, y, yaw) in head or math.hypot(x - 9.9, y - 3.0) < 0.3
 
-    fits_pose, fit = Footprint.fits_pose, Footprint.fit
+    fits_pose, fitting, fit = Footprint.fits_pose, Footprint.fitting, Footprint.fit
     monkeypatch.setattr(Footprint, 'fits_pose', lambda fp, x, y, yaw: not bad(x, y, yaw) and fits_pose(fp, x, y, yaw))
+    monkeypatch.setattr(Footprint, 'fitting', lambda fp, poses: next(
+        (n for n, p in enumerate(poses) if bad(*p) or not fitting(fp, [p])), len(poses)))
     monkeypatch.setattr(Footprint, 'fit', lambda fp, poses, on_turn=False: [
         f and not bad(p.x, p.y, p.yaw) for f, p in zip(fit(fp, poses, on_turn), poses)])
     used = []

@@ -50,6 +50,12 @@ class _Ring:
         for (ax, ay), (bx, by) in zip(self.pts, self.pts[1:]):
             self.cum.append(self.cum[-1] + math.hypot(bx - ax, by - ay))
         self.length = self.cum[-1]
+        # (each leg's start, way, length squared and length, where it starts along the ring: project's)
+        self.legs = []
+        for (ax, ay), (bx, by), at in zip(self.pts, self.pts[1:], self.cum):
+            dx, dy = bx - ax, by - ay
+            ll = dx * dx + dy * dy
+            self.legs.append((ax, ay, dx, dy, ll, math.sqrt(ll), at))
 
     def at(self, u: float) -> XY:
         u %= self.length
@@ -70,15 +76,15 @@ class _Ring:
         for off in (-self.length, 0.0, self.length):
             a = max(0, bisect.bisect_right(self.cum, lo - off) - 1)
             b = min(n, bisect.bisect_left(self.cum, hi - off) + 1)
-            for k in range(a, b):
-                (ax, ay), (bx, by) = self.pts[k], self.pts[k + 1]
-                dx, dy = bx - ax, by - ay
-                ll = dx * dx + dy * dy
-                t = 0.0 if ll < 1e-18 else max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / ll))
+            for ax, ay, dx, dy, ll, length, at in self.legs[a:b]:
+                t = 0.0 if ll < 1e-18 else ((x - ax) * dx + (y - ay) * dy) / ll
+                if not 0.0 < t < 1.0:
+                    t = 1.0 if t >= 1.0 else 0.0
                 d = (ax + t * dx - x) ** 2 + (ay + t * dy - y) ** 2
-                u = self.cum[k] + t * math.sqrt(ll) + off
-                if lo <= u <= hi and d < best:
-                    best, found = d, u
+                if d < best:
+                    u = at + t * length + off
+                    if lo <= u <= hi:
+                        best, found = d, u
         return found, math.sqrt(best)
 
 
@@ -88,7 +94,8 @@ def _within(u: float, a: float, b: float, length: float) -> bool:
 
 
 class _Driver:
-    """Drives along a ring (the side to keep to: inside(x, y)), the body fitting (fits(x, y, yaw))."""
+    """Drives along a ring (the side to keep to: inside(x, y)), the body fitting (fits([(x, y, yaw), ...]): at
+    how many of them before the first where it doesn't)."""
 
     def __init__(self, ring: _Ring, fits: Callable, inside: Callable) -> None:
         self.ring, self.fits, self.inside = ring, fits, inside
@@ -102,18 +109,23 @@ class _Driver:
         as the tightest turn) where it keeps inside and the body fits, and TRACE_AHEAD poses straight on fit too (else
         the first that fits only there)."""
         check()  # (a planning stopped from outside ends here, progress.stoppable)
-        turns = [want] + sorted(self.grid, key=lambda t: abs(t - want))
-        nxt = [(p.x + TRACE_STEP * math.cos(p.yaw + 0.5 * t), p.y + TRACE_STEP * math.sin(p.yaw + 0.5 * t),
-                normalize_angle(p.yaw + t)) for t in turns]
         first = None
-        ok = self.inside_many([x for x, _, _ in nxt], [y for _, y, _ in nxt])
-        for (x, y, h), good in zip(nxt, ok):
-            if not good or not self.fits(x, y, h):
-                continue
-            first = first or Pose2D(x, y, h)
-            c, s = math.cos(h), math.sin(h)
-            if all(self.fits(x + k * TRACE_STEP * c, y + k * TRACE_STEP * s, h) for k in range(1, TRACE_AHEAD + 1)):
-                return Pose2D(x, y, h)
+        for turns in ([want], None):  # (want's alone first: mostly it's that one)
+            if turns is None:
+                turns = sorted(self.grid, key=lambda t: abs(t - want))
+            nxt = [(p.x + TRACE_STEP * math.cos(p.yaw + 0.5 * t), p.y + TRACE_STEP * math.sin(p.yaw + 0.5 * t),
+                    normalize_angle(p.yaw + t)) for t in turns]
+            ok = self.inside_many([x for x, _, _ in nxt], [y for _, y, _ in nxt])
+            for (x, y, h), good in zip(nxt, ok):
+                if not good:
+                    continue
+                c, s = math.cos(h), math.sin(h)
+                fit = self.fits([(x, y, h)] + [(x + k * TRACE_STEP * c, y + k * TRACE_STEP * s, h)
+                                               for k in range(1, TRACE_AHEAD + 1)])
+                if fit > TRACE_AHEAD:
+                    return Pose2D(x, y, h)
+                if fit:
+                    first = first or Pose2D(x, y, h)
         return first
 
     def drive(self, start: Pose2D, u: float, done: Callable, limit: float) -> Optional[Tuple[List[Pose2D], list]]:

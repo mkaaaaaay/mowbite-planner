@@ -30,7 +30,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Sequence, Tuple
 
-from .mathutil import Pose2D, normalize_angle
+from .mathutil import TWO_PI, Pose2D, normalize_angle
 
 XY = Tuple[float, float]
 Fits = Callable[[Sequence[XY]], bool]
@@ -46,6 +46,8 @@ CORNER_ANGLE = math.radians(15.0)
 DETOUR_MAX_JUMP = math.radians(45.0)
 # poses closer than this are one position
 SAME_POSITION = 1e-6
+# a Pose2D of a tuple as Pose2D() makes it, without the call in between (thousands of them a turn tried)
+_pose = tuple.__new__
 # m, the radii a corner gets where the body doesn't fit round it (more would leave a lot of the corner unmowed)
 BODY_RADII = (0.25, 0.5, 1.0)
 _EPS = 1e-9
@@ -82,7 +84,7 @@ def sample_straight(x0: float, y0: float, x1: float, y1: float, yaw: float, step
     length = math.hypot(x1 - x0, y1 - y0)
     n = max(1, int(math.ceil(length / step - 1e-9))) if step > 0 else 1
     yaw = normalize_angle(yaw)
-    return [Pose2D(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, yaw) for i in range(n + 1)]
+    return [_pose(Pose2D, (x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, yaw)) for i in range(n + 1)]
 
 
 def sample_arc(x: float, y: float, heading: float, radius: float, turn: float, step: float) -> List[Pose2D]:
@@ -96,10 +98,11 @@ def sample_arc(x: float, y: float, heading: float, radius: float, turn: float, s
         n = max(n, abs(turn) * radius / step)
     n = max(1, int(math.ceil(n - 1e-9)))
     out = []
-    sr, sin, cos = side * radius, math.sin, math.cos  # (the same sums, quicker)
+    sr, sin, cos, fmod, pi = side * radius, math.sin, math.cos, math.fmod, math.pi  # (the same sums, quicker)
     for i in range(n + 1):
         h = heading + turn * i / n
-        out.append(Pose2D(cx + sr * sin(h), cy - sr * cos(h), normalize_angle(h)))
+        a = fmod(h + pi, TWO_PI)  # (normalize_angle, written out)
+        out.append(_pose(Pose2D, (cx + sr * sin(h), cy - sr * cos(h), (a + TWO_PI if a <= 0.0 else a) - pi)))
     return out
 
 
@@ -110,13 +113,14 @@ def same_position(a, b) -> bool:
 def extend(out: List[Pose2D], poses: Sequence[Pose2D]) -> List[Pose2D]:
     """Appends poses to out (in place). Of two poses on the same position only the later one stays: it has
     the heading the mower leaves with."""
-    for p in poses:
-        if out:  # (same_position, written out: a lot of poses come through here)
-            q = out[-1]
-            if abs(q[0] - p[0]) < SAME_POSITION and abs(q[1] - p[1]) < SAME_POSITION:
-                out[-1] = p
-                continue
-        out.append(p)
+    q = out[-1] if out else None
+    for p in poses:  # (same_position, written out: a lot of poses come through here)
+        if q is not None and -SAME_POSITION < q[0] - p[0] < SAME_POSITION and \
+                -SAME_POSITION < q[1] - p[1] < SAME_POSITION:
+            out[-1] = p
+        else:
+            out.append(p)
+        q = p
     return out
 
 
@@ -359,7 +363,7 @@ def dubins(exit_pose: Pose2D, entry: Pose2D, r: float, step: float, loops: bool 
             out.append(Maneuver('u_turn', r, [Piece(poses)]))
         elif loops:
             out.append(Maneuver('bulb', r, [Piece(poses)]))
-    return sorted(out, key=lambda m: path_length(m.pieces[0].poses))
+    return sorted(out, key=lambda m: path_length(m.pieces[0].poses)) if len(out) > 1 else out
 
 
 def dubins_lead(exit_pose: Pose2D, entry: Pose2D, r: float, step: float,
