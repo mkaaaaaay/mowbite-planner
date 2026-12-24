@@ -421,5 +421,11 @@
   },
   "topics": [
     "mowbite/planner/progress"
+  ],
+  "whys": [
+    "STRIP_NO_TURN_ROOM",
+    "STRIP_OBSTACLE",
+    "STRIP_TOO_LONG",
+    "STRIP_TOO_NARROW"
   ]
 }

@@ -162,6 +162,31 @@ def test_shares():
         assert all(a + 0.6 * (b - a) / striplines.STEP < 1.03 for a, b in zip(shares, shares[1:]))
 
 
+def test_why():
+    """A word for an app beside the message: too long, an obstacle in it or all across it, too narrow, all along or at
+    one place, by itself with an obstacle too; none for the rest."""
+    def box(x0, y0, x1, y1):
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+    def waist(y):
+        return [(0.0, 0.0), (8.0, 0.0), (8.0, 1.0), (5.0, 1.0), (5.0, y), (4.0, y), (4.0, 1.0), (0.0, 1.0)]
+    walls = CFG.with_overrides({'edges': 'hard'})
+    for area, obstacles, cfg, why in (
+            (box(0.0, 0.0, 32.0, 0.8), [], CFG, 'STRIP_TOO_LONG'),
+            (STRIP, [box(4.0, 0.35, 4.1, 0.45)], CFG, 'STRIP_OBSTACLE'),
+            (STRIP, [box(4.0, 0.0, 4.2, 0.8)], CFG, 'STRIP_OBSTACLE'),
+            (waist(0.6), [box(2.0, 0.0, 2.2, 1.0)], walls, 'STRIP_OBSTACLE'),
+            (waist(0.3), [], walls, 'STRIP_TOO_NARROW'),
+            (waist(0.3), [box(7.0, 0.0, 7.2, 0.1)], walls, 'STRIP_TOO_NARROW'),
+            (box(0.0, 0.0, 8.0, 0.4), [], walls, 'STRIP_TOO_NARROW')):
+        with pytest.raises(PlanningError) as got:
+            plan_coverage(area, obstacles, cfg, drivable=[LAWN])
+        assert (got.value.why, got.value.word) == (why, ''), got.value
+    with pytest.raises(PlanningError, match='no way out again') as got:
+        walled(0.8, None)
+    assert got.value.why == ''
+
+
 def test_perimeter_offset():
     """perimeter_offset keeps the tracks that far off the strip's edges, not off where it opens onto the lawn; none
     set: as before; too much for it: no plan, said."""
@@ -170,8 +195,9 @@ def test_perimeter_offset():
     ys = [[q.y for q in p.poses] for p in (off, plain)]
     assert min(ys[0]) >= 0.299 and max(ys[0]) <= 1.301 and min(ys[1]) < 0.1 and max(ys[1]) > 1.5
     assert max(q.x for q in off.poses) <= 7.701 and off.stats['strip']['entrance'][0] < 0.3
-    with pytest.raises(PlanningError, match='too narrow for a first loop 0.45 m inside'):
+    with pytest.raises(PlanningError, match='too narrow for a first loop 0.45 m inside') as got:
         plan_of(perimeter_offset=0.45)
+    assert got.value.why == ''
 
 
 def test_a_way_out():
@@ -208,5 +234,6 @@ def test_turned_round_in_a_navigation_area():
     for key in ('planning_time', 'turns_u_turn', 'turns_bulb', 'turns_detour', 'turns_pivot', 'turns_fallback',
                 'path_length', 'lane_length', 'perimeter_length', 'turn_length', 'transit_length', 'lanes', 'chosen'):
         assert key in plan.stats, key
-    with pytest.raises(PlanningError, match='drive strip: neither end of the strip has room to turn'):
+    with pytest.raises(PlanningError, match='drive strip: neither end of the strip has room to turn') as got:
         plan_coverage(area, [], tron, (0.0, 0.0, 0.0))
+    assert got.value.why == 'STRIP_NO_TURN_ROOM'

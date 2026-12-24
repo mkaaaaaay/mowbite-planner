@@ -10,8 +10,8 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import clip_by_rect, nearest_points
 
 from .config import (_BODY_SPACE, _BODY_SPACES, _KEPT_LOCK, DRAWN_CENTRE, DRAWN_HARD, DRAWN_LOOP, LARGER,
-                     MAX_BLADE_OFFSET, ON_EDGE, RECORDED_KEEP, RECORDED_MITRE, RECORDED_OFF, RECORDED_SLACK, XY,
-                     PlannerConfig, PlanningError, _keep)
+                     MAX_BLADE_OFFSET, ON_EDGE, RECORDED_KEEP, RECORDED_MITRE, RECORDED_OFF, RECORDED_SLACK,
+                     STRIP_TOO_NARROW, XY, PlannerConfig, PlanningError, _keep)
 from .footprint import TURN_STEP, Blade, Footprint
 from .geometry import (JOIN_MITRE, QUAD_SEGS, clean_polygon, inset, joined, polygonal, polygons, rings, subtract,
                        union)
@@ -469,7 +469,9 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
         if cfg.body else (None, None)
     robot_space = inset(free, centre)
     if robot_space.is_empty:
-        raise PlanningError(f'the area is too narrow for a first loop {centre} m inside the outline')
+        # (not said of a strip kept off its edges by perimeter_offset: that may be why)
+        raise PlanningError(f'the area is too narrow for a first loop {centre} m inside the outline',
+                            why=STRIP_TOO_NARROW if cfg.drive == 'strip' and not cfg.perimeter_offset else '')
     blade_space = robot_space if off == 0 else inset(free, first)
 
     # recorded edges are where the centre drove, give or take body_tolerance: with the body checked the centre may go

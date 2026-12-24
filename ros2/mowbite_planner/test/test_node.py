@@ -787,6 +787,10 @@ def test_plan_coverage_code_with_the_map(make, planned, monkeypatch):
     for again in range(2):  # (the second time the no kept)
         assert rpc(node, 'planner.plan', {'area_id': 'a', 'outline_count': 1}, f'n{again}')[1] == (
             -32602, 'too small', {'code': 'NO_PLAN'})
+    failing(PlanningError('32 m', why='STRIP_TOO_LONG'))  # (why beside it, kept too)
+    for again in range(2):
+        assert rpc(node, 'planner.plan', {'area_id': 'a', 'outline_count': 5}, f'w{again}')[1] == (
+            -32602, '32 m', {'code': 'NO_PLAN', 'why': 'STRIP_TOO_LONG'})
     failing(PlanningError('start unreachable: no way', word='START_UNREACHABLE'))
     assert rpc(node, 'planner.plan', {'area_id': 'a', 'outline_count': 2}, 'n2')[1] == (
         -32602, 'start unreachable: no way', {'code': 'START_UNREACHABLE'})

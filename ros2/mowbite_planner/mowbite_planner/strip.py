@@ -18,7 +18,8 @@ from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 from shapely.geometry import Point
 
 from .backing import S_STEEP, SHIFT, WHY, forced
-from .config import DRIVE_SPIN_MARGIN, LANE, TRANSIT, XY, CoveragePlan, PlannerConfig, PlanningError, SegmentInfo
+from .config import (DRIVE_SPIN_MARGIN, LANE, STRIP_NO_TURN_ROOM, STRIP_OBSTACLE, STRIP_TOO_LONG, STRIP_TOO_NARROW,
+                     TRANSIT, XY, CoveragePlan, PlannerConfig, PlanningError, SegmentInfo)
 from .geometry import QUAD_SEGS, clean_polygon, inset, joined, polygonal, polygons, union
 from .handover import _lengths
 from .maneuvers import path_length
@@ -222,7 +223,7 @@ def _entrances(pts, heads, first: int, last: int, fp, transit_space, start, arri
     ok = [(flip, p) for flip, p in ends if _turn_room(p, fp, transit_space)]
     if not ok:
         raise PlanningError('drive strip: neither end of the strip has room to turn the mower round within %.1f m '
-                            'beyond it (the way in)' % TURN_ROOM)
+                            'beyond it (the way in)' % TURN_ROOM, why=STRIP_NO_TURN_ROOM)
     if start is not None:
         ok.sort(key=lambda e: math.hypot(e[1].x - start[0], e[1].y - start[1]))
     came = getattr(arrives, 'start', None)
@@ -299,11 +300,22 @@ def _space(boundary, obstacles, c: PlannerConfig, drivable, keep_out, margins, r
         boundary, obstacles, drivable, keep_out, reach, margins, c), c, True, unmowed, bodies)
     parts = sorted(polygons(centre_room(space, c, list(drivable) + list(reach_over))), key=lambda p: -p.area)
     if not parts:
-        raise PlanningError('drive strip: no room for the mower\'s centre in the area')
+        raise PlanningError('drive strip: no room for the mower\'s centre in the area', why=STRIP_TOO_NARROW)
     if len(parts) > 1 or parts[0].interiors:
+        blocked = parts[0].interiors or (obstacles or keep_out) and _whole(boundary, c, drivable, reach_over, unmowed)
         raise PlanningError('drive strip: the strip falls apart where the mower fits (%s): mow it forwards or '
-                            'split it' % ('an obstacle in it' if parts[0].interiors else '%d parts' % len(parts)))
+                            'split it' % ('an obstacle in it' if parts[0].interiors else '%d parts' % len(parts)),
+                            why=STRIP_OBSTACLE if blocked else STRIP_TOO_NARROW)
     return space, fp, parts[0]
+
+
+def _whole(boundary, c: PlannerConfig, drivable, reach_over, unmowed) -> bool:
+    """Whether the strip is one without its obstacles (one all across it parts it)."""
+    try:
+        _space(boundary, (), c, drivable, (), (), reach_over, unmowed, ())
+    except PlanningError:
+        return False
+    return True
 
 
 def _along(space, room, fp):
@@ -315,7 +327,8 @@ def _along(space, room, fp):
     ext = extents(pts, heads, room, fp)
     first, last = longest_run(ext)
     if last - first + 1 < LEAST_BACK:
-        raise PlanningError('drive strip: the body fits along less than %.1f m of the strip' % (LEAST_BACK * STEP))
+        raise PlanningError('drive strip: the body fits along less than %.1f m of the strip' % (LEAST_BACK * STEP),
+                            why=STRIP_TOO_NARROW)
     return pts, heads, ext, first, last
 
 
@@ -373,7 +386,7 @@ def _fitted(space, room, c: PlannerConfig, pts, heads, raw, first: int, last: in
         if last - first + 1 < LEAST_BACK:
             break
     raise PlanningError('drive strip: the body or the blade sticks out at %d places along the tracks, however '
-                        'narrow' % len(bad))
+                        'narrow' % len(bad), why=STRIP_TOO_NARROW)
 
 
 def planned(boundary, obstacles, cfg: PlannerConfig, start, drivable=(), keep_out=(), margins=(), reach_over=(),
@@ -409,7 +422,7 @@ def _entered(space, room, cfg: PlannerConfig, c: PlannerConfig, way: _Way, rows,
     longest = max(path_length(way.poses[s.start:s.end + 1]) for s in way.segments if s.reverse)
     if longest > BACK_OUT_MAX:  # (as far as back_out backs up)
         raise PlanningError('drive strip: %.1f m to back up along, %.0f m at most: split the area' % (
-            longest, BACK_OUT_MAX))
+            longest, BACK_OUT_MAX), why=STRIP_TOO_LONG)
     outside = [i for s in way.segments if s.reverse for i in range(s.start, s.end + 1)
                if not space.area.covers(Point(way.poses[i].x, way.poses[i].y))]
     if outside:  # (never: the tracks lie in the area; MowBite OS refuses a plan backing up out of it)

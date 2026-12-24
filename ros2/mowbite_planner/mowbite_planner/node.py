@@ -714,7 +714,7 @@ class MowbitePlannerNode(Node):
     def answer(self, rid: str, result: Optional[str], error: Optional[Tuple[int, str]], data: Optional[dict] = None):
         """The answer to the request rid: result (JSON text) or error (code, message): JSON {id, result} or {id, error:
         {code, message}} on ~/rpc/response; data (not empty: {'code': the planner's word for its no, as
-        ~/plan_coverage's code says it}) as the error's data."""
+        ~/plan_coverage's code says it, 'why': config.WHYS}) as the error's data."""
         out = '{"id": %s, "result": %s}' % (json.dumps(rid), result) if error is None else json.dumps(
             {'id': rid, 'error': dict({'code': error[0], 'message': error[1]}, **({'data': data} if data else {}))})
         self._response_pub.publish(String(data=out))

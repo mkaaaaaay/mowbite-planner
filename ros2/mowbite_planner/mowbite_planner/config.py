@@ -163,18 +163,25 @@ _BODY_SPACE = threading.local()
 # what ~/plan_coverage's code says where it gives no plan: a PlanningError's word, NO_PLAN for one without, INTERNAL for
 # any other error
 COVERAGE_CODES = ('NOT_READY', 'BAD_REQUEST', 'NO_PLAN', 'START_UNREACHABLE', 'BODY_OUT', 'INTERNAL')
+# why there's none, for an app to say in its own words (a PlanningError's why, beside the word): drive strip's
+STRIP_TOO_LONG, STRIP_NO_TURN_ROOM, STRIP_OBSTACLE, STRIP_TOO_NARROW = WHYS = (
+    'STRIP_TOO_LONG', 'STRIP_NO_TURN_ROOM', 'STRIP_OBSTACLE', 'STRIP_TOO_NARROW')
 
 
 class PlanningError(ValueError):
     """The request can't be planned (bad parameters, no area left to mow). word: what a service's code says of it
-    (COVERAGE_CODES, MowBite OS' ~/plan_transit: its own), given where it's raised; '': the service's plain no."""
+    (COVERAGE_CODES, MowBite OS' ~/plan_transit: its own), given where it's raised; '': the service's plain no. why:
+    one of WHYS, '' where there's none."""
 
     word = ''
+    why = ''
 
-    def __init__(self, *args, word: str = ''):
+    def __init__(self, *args, word: str = '', why: str = ''):
         super().__init__(*args)
         if word:
             self.word = word
+        if why:
+            self.why = why
 
 
 class NothingLeft(PlanningError):

@@ -8,7 +8,8 @@ planner.leftovers' mowed_pct);
 requires: the least Python and packages it runs with; map_fields: the properties of a map's areas it reads that a robot
 or app writes (mapfile.MAP_FIELDS); plan_coverage_overrides: what the switches a ~/plan_coverage request sets in its
 overrides beyond the planner's settings do (core.PLAN_COVERAGE_OVERRIDES; not counted in interface: a planner without
-one says BAD_REQUEST).
+one says BAD_REQUEST); whys: the words of planner.plan's error.data.why (config.WHYS; not counted either: read where
+there is one).
 
   contract.py           the contract as the code has it now
   contract.py --write   into contract.json, interface one up where the services changed
@@ -75,7 +76,7 @@ def added(path: str) -> set:
 def make(before=None) -> dict:
     """The contract, interface from before's (one up where the services or their codes' words aren't its)."""
     import mowbite_planner
-    from mowbite_planner import core, export, mapfile
+    from mowbite_planner import config, core, export, mapfile
     planner = core.PlannerCore(0.18, {}, '', '', '')
     settings = {name: {k: entry[k] for k in SETTING_KEYS if k in entry}
                 for name, entry in sorted(planner.rpc_settings()['settings'].items())}
@@ -87,6 +88,7 @@ def make(before=None) -> dict:
     out = {'schema': SCHEMA, 'owner': 'mowbite-planner', 'requires': dict(sorted(mowbite_planner.REQUIRES.items())),
            'files_version': mowbite_planner.FILES_VERSION, 'methods': methods, 'codes': codes,
            'topics': [core.PROGRESS_TOPIC], 'settings': settings, 'map_fields': list(mapfile.MAP_FIELDS),
+           'whys': sorted(config.WHYS),
            'plan_coverage_overrides': dict(sorted(core.PLAN_COVERAGE_OVERRIDES.items()))}
     if os.path.isdir(os.path.join(ROOT, OS)):
         services, words = digests(), service_codes()

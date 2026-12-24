@@ -573,7 +573,8 @@ def no_plan(planner):
 def call(methods, method, params, loginfo=log.info, logerr=log.error, data=None):
     """An RPC method of methods with params (None: none): (its result as JSON, None) or (None, (code, message)), a
     PlanningError the caller's mistake; loginfo, logerr: the adapter's. data: a dict for the error's data, it gets
-    'code' where a PlanningError has a word (as a service's code says it: BODY_OUT, NO_PLAN, NOT_READY...)."""
+    'code' where a PlanningError has a word (as a service's code says it: BODY_OUT, NO_PLAN, NOT_READY...), 'why' where
+    it has one (config.WHYS)."""
     try:
         if params is None:  # none given, or null
             params = {}
@@ -584,6 +585,8 @@ def call(methods, method, params, loginfo=log.info, logerr=log.error, data=None)
         loginfo('MowBite Planner: %s: %s', method, e)
         if data is not None and e.word:
             data['code'] = e.word
+        if data is not None and e.why:
+            data['why'] = e.why
         return None, (getattr(e, 'code', None) or INVALID_PARAMS, str(e))
     except Superseded as e:
         loginfo('MowBite Planner: %s: %s', method, e)
@@ -1830,8 +1833,8 @@ class PlannerCore:
             if got is not None:
                 self.plans.move_to_end(key)
             elif key in self.refused:
-                kind, message, word = self.refused[key]
-                raise kind(message, word=word)
+                kind, message, word, reason = self.refused[key]
+                raise kind(message, word=word, why=reason)
             else:
                 busy = self.planning.setdefault(key, threading.Lock())
         if got is not None:
@@ -1862,7 +1865,7 @@ class PlannerCore:
                         self.progress.end(str(e))
                         if isinstance(e, PlanningError):  # (a no from the request alone, never a crash)
                             with self.plans_lock:
-                                self.refused[key] = (type(e), str(e), e.word)
+                                self.refused[key] = (type(e), str(e), e.word, e.why)
                                 while len(self.refused) > REFUSED:
                                     self.refused.popitem(last=False)
                         raise
