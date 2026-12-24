@@ -1,7 +1,8 @@
 """The completion stage: what the path leaves of the lawn mowed by moves the body fits (strokes.py), one after the
 other from the path's end where the ranking says they're worth it (objective.better) and worth their way (PER_M)
-(mop_up); or what a mow left, as a path of its own (mowed). Every move's body is checked before it's taken like
-check_plan does (body_out with on_turn, the turns also found from the way), with the path's end before it."""
+(mop_up); then into the nooks those don't get to, on arcs all the way (nooks.py, InNooks); or what a mow left, as a
+path of its own (mowed). Every move's body is checked before it's taken like check_plan does (body_out with on_turn,
+the turns also found from the way), with the path's end before it."""
 
 import dataclasses
 import math
@@ -10,6 +11,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy
 
+from . import nooks
 from .bodyfit import _assemble, _turn_at
 from .config import LANE, PERIMETER, TRANSIT, TURN, XY, PathSegment, PlannerConfig, SegmentInfo
 from .drive import BODY_OUT, turning
@@ -17,6 +19,7 @@ from .geometry import polygons
 from .footprint import Footprint
 from .maneuvers import path_length, same_position
 from .mathutil import Pose2D
+from .nooks import Ways
 from .objective import Cost, better, counted, seconds
 from .report import drive_time
 from .strokes import ACCESS, BUDGET, COST, MOVE_MIN, SMALL, Kit, Move, Rest, moves_for
@@ -105,6 +108,7 @@ class Placer:
                 self.section[first:s.end + 1] = (first, s.end)
         self.chain: Optional[Chain] = None
         self.failed: Dict[str, int] = {}
+        self.ways: Optional[Ways] = None  # (searched for where drive.py has none the body fits)
 
     def _fail(self, why: str) -> None:
         self.failed[why] = self.failed.get(why, 0) + 1
@@ -205,6 +209,9 @@ class Placer:
             key = (c.spins + c.kinks + c.loops, seconds(c))
             if best is None or key < best[0]:
                 best = (key, way)
+        if best is None and self.ways is not None:
+            got = self._fitting(tail[-2:], self.ways.way(tail[-1], to))
+            return _joined(_plain(got))[0] if got is not None else None
         return best[1] if best is not None else None
 
     def chained(self, moves: List[Move], why: Dict[int, str], start: Optional[XY] = None,
@@ -305,6 +312,13 @@ def _reachable(cfg: PlannerConfig, left, drive_space):
     return left.intersection(drive_space.buffer(reach, 4))
 
 
+def _unmowed(cfg: PlannerConfig, lawn, poses: List[Pose2D], segments: List[SegmentInfo]):
+    """What the path leaves of lawn."""
+    starts = [s.start for k, s in enumerate(segments) if k == 0 or s.section != segments[k - 1].section]
+    ends = starts[1:] + [len(poses)]
+    return lawn.difference(blade(cfg, *[poses[a:b] for a, b in zip(starts, ends) if b - a > 1], whole=True))
+
+
 def _left(geom, least: float) -> float:
     return sum(p.area for p in polygons(geom) if p.area >= least)
 
@@ -316,9 +330,7 @@ def complete(cfg: PlannerConfig, fp: Footprint, transit: TransitPlanner, drive_s
     transit_space too on drives; headland_turns: field, the lanes' field the drives don't turn on the spot in; home:
     where the mower goes after). (poses, segments, stats)."""
     kit = Kit.of(cfg, fp, transit, drive_space, transit_space, DRIVES, field)
-    starts = [s.start for k, s in enumerate(segments) if k == 0 or s.section != segments[k - 1].section]
-    ends = starts[1:] + [len(poses)]
-    left = lawn.difference(blade(cfg, *[poses[a:b] for a, b in zip(starts, ends) if b - a > 1], whole=True))
+    left = _unmowed(cfg, lawn, poses, segments)
     rest = Rest.of(_reachable(cfg, left, drive_space), LEAST, kit.half)
     moves, why, built = _moves(kit, rest)
     placer = Placer(kit, poses, segments, rest)
@@ -333,6 +345,45 @@ def complete(cfg: PlannerConfig, fp: Footprint, transit: TransitPlanner, drive_s
         'area': round(placer.chain.gain if placer.chain else 0.0, 3), 'left_m2': round(total, 3),
         'stays_m2': stays, 'moves': len(moves), 'at_end': len(done), 'strokes': built,
         'drives': DRIVES - kit.drives[0], 'failed': dict(sorted(placer.failed.items()))}
+
+
+class InNooks:
+    """What the path (poses, segments) leaves of lawn after all where only a way on arcs gets in and out again
+    (nooks.py), complete's arguments: moves one after the other at the end of each section of it (at)."""
+
+    def __init__(self, cfg: PlannerConfig, fp: Footprint, transit: TransitPlanner, drive_space, transit_space, lawn,
+                 poses: List[Pose2D], segments: List[SegmentInfo], field=None) -> None:
+        self.kit = Kit.of(cfg, fp, transit, drive_space, transit_space, DRIVES, field)
+        self.rest = Rest.of(_reachable(cfg, _unmowed(cfg, lawn, poses, segments), drive_space), LEAST, self.kit.half)
+        self.ways = Ways(self.kit)
+        self.states = nooks.STATES
+        self.stats = {'left_m2': round(self.rest.area(), 3), 'area': 0.0, 'moves': 0, 'passes': 0, 'states': 0}
+
+    def after(self, ends: List[Pose2D]) -> List[int]:
+        """Of the sections' ends those moves go on from: in each part of where the mower may drive the last one it
+        gets away from."""
+        out: Dict[Any, int] = {}
+        for k in range(len(ends) - 1, -1, -1):
+            part = nooks.part_of(self.kit, (ends[k].x, ends[k].y))
+            if part is not None and part.bounds not in out and nooks.gets_away(self.kit, ends[k]):
+                out[part.bounds] = k
+        return list(out.values())
+
+    def at(self, poses: List[Pose2D], segments: List[SegmentInfo],
+           home: Optional[XY]) -> Tuple[List[Pose2D], List[SegmentInfo]]:
+        """A section with the moves at its end (home: where the mower goes after it)."""
+        moves, looked = nooks.nooks(self.kit, self.rest, (poses[-1].x, poses[-1].y), self.states)
+        placer = Placer(self.kit, poses, segments, self.rest)
+        placer.ways = self.ways
+        placer.chained(moves, {}, home=home)
+        chain, stats = placer.chain, self.stats
+        self.states -= looked['states']
+        for k, v in dict(looked, moves=len(moves), passes=len(chain.moves) if chain else 0).items():
+            stats[k] = stats.get(k, 0) + v
+        if chain is None:
+            return poses, segments
+        stats['area'] = round(stats['area'] + chain.gain, 3)
+        return _spliced(poses, segments, chain, 'mop_up')
 
 
 def leftovers(cfg: PlannerConfig, fp: Footprint, transit: TransitPlanner, space, mowed, start: XY,

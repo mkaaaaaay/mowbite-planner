@@ -29,7 +29,7 @@ STEP = 0.05
 TRIM = 0.05
 TRIMS = 20
 # the stats of the plan slope's lanes come from that aren't its own (its turns, its mop_up, its safety net's)
-NOT_SLOPES = ('mop_up', 'body_fit', 'ring_ways', 'blade_on', 'turns_u_turn', 'turns_bulb', 'turns_detour',
+NOT_SLOPES = ('mop_up', 'nooks', 'body_fit', 'ring_ways', 'blade_on', 'turns_u_turn', 'turns_bulb', 'turns_detour',
               'turns_pivot', 'turns_fallback')
 # m2 left unmowed from which slope says so in a warning
 SLOPE_LEFT = 0.1

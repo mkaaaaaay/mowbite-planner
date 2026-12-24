@@ -22,8 +22,8 @@ from shapely.prepared import prep
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 
 from mowbite_planner import (PlannerConfig, PlanningError, Pose2D, bodyfit, config, footprint, handover,  # noqa: E402
-                             normalize_angle, plan_coverage, planner, quaternion_to_yaw, space, swept_area,
-                             transit, yaw_to_quaternion)
+                             normalize_angle, plan_coverage, planner, quaternion_to_yaw, rounds, space,
+                             swept_area, transit, yaw_to_quaternion)
 from mowbite_planner.maneuvers import (CORNER_ANGLE, MAX_ARC_STEP, arc_towards, bulb_turn, connect,  # noqa: E402
                                        drive_polyline, dubins, join, omega, path_length, plan_turn, same_position,
                                        sample_arc, sample_straight, u_turn)
@@ -50,7 +50,7 @@ from mowbite_planner.space import _rows  # noqa: E402
 from mowbite_planner.swaths import Swath, body_ends  # noqa: E402
 from mowbite_planner.footprint import Footprint  # noqa: E402
 from mowbite_planner.geometry import polygons, union  # noqa: E402
-from mowbite_planner import geometry  # noqa: E402
+from mowbite_planner import geometry, rounds  # noqa: E402
 from mowbite_planner.report import LEFT_SHOWN, check_plan, drive_time, track_mowed  # noqa: E402
 from mowbite_planner.transit import TransitPlanner  # noqa: E402
 from planrules import check_invariants  # noqa: E402
@@ -1217,11 +1217,12 @@ def test_body_in_the_garden():
 def test_loop_further_in_round_a_bend(monkeypatch):
     """Round a bend of the edge the body's front swings out on the first loop: that stretch runs a little further in
     (_Route.loops_in) and the blade still mows along the edge, where the loop was left out all along the bend. (Driven
-    the other way round than the outline was recorded: the way it was, the body may be where it was then.)"""
+    the other way round than the outline was recorded: the way it was, the body may be where it was then. Without
+    mop_up, that mows what's left there after.)"""
     r = 1.5
     bend = [(4 + r * math.cos(a), r + r * math.sin(a)) for a in (math.radians(d) for d in range(-90, 91, 6))]
     lawn = [(0, 0)] + bend + [(0, 2 * r)]
-    cfg = PlannerConfig(**dict(MOWER, **NX60I, perimeter_direction='cw'))
+    cfg = PlannerConfig(**dict(MOWER, **NX60I, perimeter_direction='cw', mop_up=False))
     plan = plan_coverage(lawn, [], cfg, start=(1, 1, 0.0), end=(1, 1))
     check_invariants(plan, cfg)
     assert check_plan(plan)['body_out'] == []
@@ -1735,12 +1736,12 @@ def sticks_out(room, shape):
 def as_planned(*args, **kw):
     """plan_coverage with every pose as planned (not only the poses the plan needs, handover._compact): the path the
     safety net's places in stats['body_fit'] are at (check_places), and the rest of the path's poses."""
-    compact = planner._compact
-    planner._compact = lambda plan: plan
+    compact = rounds._compact
+    rounds._compact = lambda plan: plan
     try:
         return plan_coverage(*args, **kw)
     finally:
-        planner._compact = compact
+        rounds._compact = compact
 
 
 def check_places(plan, off):
@@ -2506,11 +2507,12 @@ def test_body_fit_drives_on(monkeypatch):
     getting back on at the first pose it gets to of every FIT_STEP[-1] m (FIT_ON). Trying twice as far each time from
     the place on (FIT_ON 0) it gets back on further round the loop, more of it left out, more unmowed (the loops not
     going on past their start for what's left out of them there, _Route.loops_on: FIT_ON's own). The outermost loop
-    going round by the heading (loops_by_heading)."""
+    going round by the heading (loops_by_heading). Without mop_up, that mows what either leaves."""
     monkeypatch.setattr(_Route, 'loops_on', lambda self, ends: {})
     loops_by_heading(monkeypatch)
     lawn, obstacles = rect(0, 0, 5.3, 4.9), [rect(0.28, 2.7, 1.82, 3.86), circle(0.42, 2.25, 0.33, 16)]
-    cfg = PlannerConfig(**dict(SHADE_MOWER, edge_margin=0.05, obstacle_margin=0.05, angle=math.radians(30)))
+    cfg = PlannerConfig(**dict(SHADE_MOWER, edge_margin=0.05, obstacle_margin=0.05, angle=math.radians(30),
+                               mop_up=False))
     plan = plan_coverage(lawn, obstacles, cfg, start=(5.0, 0.3, 1.6), end=(5.0, 0.3))
     check_invariants(plan, cfg, obstacles)
     fit, report = plan.stats['body_fit'], check_plan(plan)
@@ -3460,13 +3462,14 @@ def test_drives_rounded(monkeypatch):
     safety net's ways round their corners: trace.repaired drives those anew; the drives between loops kept drives,
     _ring_ways off.)"""
     monkeypatch.setattr('mowbite_planner.rings.repaired', lambda poses, *args, **kw: (poses, 0, 0))
-    monkeypatch.setattr(planner, '_ring_ways', lambda plan, lawn=None: plan)
+    monkeypatch.setattr(rounds, '_ring_ways', lambda plan, lawn=None: plan)
     cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.3))
     plan = plan_coverage(GARDEN, [TREE, BED], cfg, start=(1, 1, 0.0), end=(1, 1))
     check_invariants(plan, cfg, [TREE, BED])
     off = plan_coverage(GARDEN, [TREE, BED], dataclasses.replace(cfg, body_fit=False), start=(1, 1, 0.0), end=(1, 1))
     monkeypatch.setattr(planner, '_round_corners', lambda route, poses, infos: (poses, infos))
-    monkeypatch.setattr(planner, '_turn_at', lambda route, poses, infos: (poses, infos))
+    for module in (planner, rounds):
+        monkeypatch.setattr(module, '_turn_at', lambda route, poses, infos: (poses, infos))
     sharp = plan_coverage(GARDEN, [TREE, BED], cfg, start=(1, 1, 0.0), end=(1, 1))
     assert len(transit_corners(plan)) < 0.5 * len(transit_corners(sharp))
     report = check_plan(plan)

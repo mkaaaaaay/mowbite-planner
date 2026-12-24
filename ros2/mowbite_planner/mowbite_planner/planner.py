@@ -3,12 +3,12 @@
 The stages: the spaces from the map (space.py), the loops (levels.py, rings.py) and the lanes (swaths.py), the path put
 together (assemble.py: stripes.py, turns.py, order.py, drive.py), the body's check as a safety net (bodyfit.py), counted
 by where what it changes comes from, the plan as it's handed on (handover.py: the blade on along the drives, the poses
-it needs). The settings and what a plan is made of are in config.py.
+it needs), the completion stage on what it leaves in between (rounds.py: complete.py, nooks.py). The settings and what a
+plan is made of are in config.py.
 """
 
 import dataclasses
 import time
-import types
 from concurrent.futures import Future
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -18,11 +18,11 @@ from shapely.prepared import prep
 from . import backing, strip
 from .assemble import mow_parts
 from .bodyfit import _assemble, _field_turns, _lanes_field, _round_corners, _turn_at, unchecked_said
-from .complete import complete, leftovers
-from .config import (_BODY_SPACE, LEFT_PIECE, LEFT_TOTAL, LEFT_TUFT, SPACING_CANDIDATES, TRACK, XY, ZERO_TURN,
-                     CoveragePlan, NothingLeft, PlannerConfig, PlanningError)
-from .geometry import QUAD_SEGS, clean_polygon, polygonal, polygons, rings, shapeless, subtract
-from .handover import _blade_on, _compact, _lengths, _origins, _ring_ways, _stats, _warn
+from .complete import leftovers
+from .config import (LEFT_PIECE, LEFT_TOTAL, LEFT_TUFT, SPACING_CANDIDATES, TRACK, XY, ZERO_TURN, CoveragePlan,
+                     NothingLeft, PlannerConfig, PlanningError)
+from .geometry import clean_polygon, polygonal, polygons, rings, shapeless, subtract
+from .handover import _origins, _stats, _warn
 from .lanes import lane_angle
 from .objective import LEFT_GAIN
 from .pool import _pool, later, result, set_workers, stops_pool  # noqa: F401 (planner.set_workers as before)
@@ -30,23 +30,19 @@ from .progress import Progress, Report, check
 from .levels import Rings, body_levels, ring_levels
 from .loopfit import _smooth_spins, fit_rings
 from .rings import _Route
+from .rounds import _completed, _final, _footprint, _in_nooks, _point, fill_field
 from .space import _check_coordinates, build_space, loop_footprint, margins_of
 from .ends import left_ends
 from .starts import Arrives, backed_out, reached_starts
 from .spacing import left_alone, left_whole, strip_between_lanes, turn_places
-from .sweep import plan_footprint, swept_area
+from .sweep import plan_footprint, swept_area  # noqa: F401 (planner.plan_footprint as before)
 from .swaths import lane_sets, narrow_left
 from .transit import TransitPlanner
-from .footprint import Blade, Footprint
 
 # a plan this big is a mistake (a lane spacing in mm, a waypoint every mm), not a lawn: about 200 km of path
 MAX_POSES = 2000000
 # a plan's warning: a robot that drives to its plans itself (arrives) didn't get to all of the plan with the recorded loop
 RECORDED_UNREACHED = 'recorded_loop ignored: no way gets to all of the plan with it'
-
-
-def _point(p: Optional[Sequence[float]]) -> Optional[XY]:
-    return (float(p[0]), float(p[1])) if p is not None and len(p) >= 2 else None
 
 
 def _planned(args: tuple, kw: Dict[str, Any]) -> Tuple[CoveragePlan, Any]:
@@ -133,6 +129,8 @@ def _coverage(boundary, obstacles, cfg: PlannerConfig, start, end, drivable, kee
         plan = _final(area, _completed(area, area.plan(cfg)))
     else:
         plan = _auto(area, cfg)
+    if mowed is None:
+        plan = _in_nooks(area, plan)
     back = cfg.back_out and cfg.drive == 'forward'
     done = None
     try:
@@ -336,62 +334,6 @@ def _or_widest(area: _Area, best: Optional[CoveragePlan], wide) -> Tuple[Optiona
             left_whole(other) + LEFT_GAIN < left_whole(best):
         return other, None
     return best, None
-
-
-def fill_field(cfg: PlannerConfig, lane_region) -> Optional[Any]:
-    """skip_lanes: where the lanes would mow (lane_region, the blade round it), left to them: mop_up and what a mow
-    left only outside it. None: the lanes are mowed, or there's no room for any."""
-    if not cfg.skip_lanes or lane_region is None or lane_region.is_empty:
-        return None
-    return lane_region.buffer(0.5 * cfg.mower_width, QUAD_SEGS)
-
-
-def _completed(area: _Area, plan: CoveragePlan) -> CoveragePlan:
-    """mop_up on the plan picked: what it leaves of the lawn as drawn mowed where that's worth it (complete.py),
-    with skip_lanes outside the lanes' field (fill_field)."""
-    cfg = plan.config
-    if not cfg.mop_up or plan.body_space is None or not plan.poses:
-        return plan
-    area.progress.at('mop_up', area.progress.of - 2)
-    t0 = time.perf_counter()
-    fp = _footprint(plan)
-    edges = dict(edge_distance=cfg.transit_edge_distance, edge_cost=cfg.transit_edge_cost)
-    transit = TransitPlanner(plan.transit_space, cfg.transit_clearance, **edges)
-    lawn = area.lawn()
-    unfilled = fill_field(cfg, plan.lane_region)
-    if unfilled is not None:
-        lawn = polygonal(lawn.difference(unfilled))
-    field = polygonal(_lanes_field(plan.cells, 2.0 * cfg.turn_radius, 0.5 * cfg.lane_spacing).intersection(
-        plan.remaining)) if cfg.headland_turns and plan.cells else None
-    poses, segments, done = complete(cfg, fp, transit, plan.robot_space, plan.transit_space, lawn, plan.poses,
-                                     plan.segments, field, _point(area.end))
-    poses, segments = _turn_at(types.SimpleNamespace(body=fp.poses_fit), poses, segments)
-    took = time.perf_counter() - t0
-    stats = dict(plan.stats, mop_up=done, planning_time=plan.stats['planning_time'] + took,
-                 timings=dict(plan.stats['timings'], mop_up=round(took, 4)), **_lengths(poses, segments))
-    return dataclasses.replace(plan, poses=poses, segments=segments, stats=stats, section_starts=[
-        s.start for i, s in enumerate(segments) if i == 0 or s.section != segments[i - 1].section])
-
-
-def _final(area: _Area, plan: CoveragePlan) -> CoveragePlan:
-    """The plan as it's handed out: the drives between pieces of loops of their kind, the blade on along them where it
-    stays on the lawn, the poses compacted (handover)."""
-    area.progress.at('route', area.progress.of - 1)
-    lawn = area.lawn()
-    return _compact(_blade_on(_ring_ways(plan, lawn), lawn))
-
-
-def _footprint(plan: CoveragePlan) -> Optional[Footprint]:
-    """The plan's Footprint: the one it was planned with where this thread has it (its turns worked out already). None
-    without the body."""
-    cfg = plan.config
-    if cfg is None or not cfg.body or plan.body_space is None:
-        return None
-    found = getattr(_BODY_SPACE, 'last', None)
-    blade = Blade.of(plan.unmowed, cfg)
-    return found[2] if found is not None and found[2].spin_margin == cfg.spin_margin and \
-        found[2].corners == tuple(cfg.body_outline) and found[1].wkb == plan.body_space.wkb and \
-        (found[2].blade and found[2].blade.key) == (blade and blade.key) else plan_footprint(plan)
 
 
 class _Timer:

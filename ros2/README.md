@@ -115,7 +115,7 @@ All in `config/mowbite_planner.yaml` (doubles need a decimal point there).
 | `obstacle_margin` | 0.10 | gap to obstacles (m) |
 | `spin_margin` | 0.05 | extra gap turning on the spot and in the turns between lanes (m) |
 | `body_fit` | true | where the body would stick out, go another way (or leave the bit out) |
-| `mop_up` | true | mow what the path leaves where the body fits: short moves one after the other at the end, where worth the way |
+| `mop_up` | true | mow what the path leaves where the body fits: short moves one after the other at the end, then into the nooks behind an obstacle or by the edge, where worth the way |
 | `blade_ahead`, `blade_offset` | 0.0 | where the blade sits relative to the mower's centre (m) |
 | `blade_over_navigation` | false | true: the running blade may reach over the navigation areas next to the area where the mower turns, goes round something or mows what was left, up to `blade_ahead` and half the blade past the area's line (0.275 m with `blade_ahead` 0.185 and an 18 cm blade, `planner.settings` gives it as `reach`); false: the body may reach over them, the blade not (not on MowBite OS) |
 | `bend_max_gap`, `bend_max_offset` | 0.0, 0.5 | let lanes bend round small obstacles up to this gap (m) |

@@ -173,6 +173,7 @@ class Rest:
         g = max(GRID, math.sqrt(total / MAX_POINTS)) if total > 0 else GRID
         pts, owner = [numpy.zeros((0, 2))], [numpy.zeros(0, int)]
         for k, poly in enumerate(pieces):
+            shapely.prepare(poly)
             x0, y0, x1, y1 = poly.bounds
             xs = numpy.arange(math.floor(x0 / g) * g + 0.5 * g, x1, g)
             ys = numpy.arange(math.floor(y0 / g) * g + 0.5 * g, y1, g)

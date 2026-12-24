@@ -166,7 +166,8 @@ PARAMETERS = {
     'body_fit': (True, 'where the body would still stick out, the path goes another way there that fits, leaving a '
                  'little of a loop or lane out where it has to. False: the path as planned', None, ''),
     'mop_up': (True, 'with the body set, what the path leaves unmowed mowed where the body fits and it\'s worth it: '
-               'short moves over it one after the other at the end', None, ''),
+               'short moves over it one after the other at the end, then into the nooks behind an obstacle or by the '
+               'edge, on arcs all the way', None, ''),
     'edge_margin': (0.05, "how far the body keeps off the outline's real edge [m] (where the body was while its "
                     'centre drove the line), everywhere. The first loop moves '
                     'further in for it', lambda v: v >= 0.0, 'must be >= 0'),
