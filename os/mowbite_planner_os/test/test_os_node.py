@@ -265,10 +265,11 @@ def test_cut_plan_one_limit(make, monkeypatch):
     more: that), SEARCH_LIMIT then with nothing of the cut (Master 14.12.: mowbite_logic waits 30 s for it)."""
     assert os_module.CUT_LIMIT == 20.0
     seen = seen_circle(3.0, 1.2, 0.35)
-    real = os_module.cut_plan
+    real, clock, later = os_module.cut_plan, time.monotonic, [0.0]  # (no waiting: a busy computer takes its time too)
+    monkeypatch.setattr(os_module.time, 'monotonic', lambda: clock() + later[0])
 
     def late(*args, **kw):  # (the time before the first way counts too)
-        time.sleep(0.35)
+        later[0] += 19.5
         return real(*args, **kw)
 
     def cut(node):
@@ -277,12 +278,12 @@ def test_cut_plan_one_limit(make, monkeypatch):
         return node._on_cut_plan(CutPlan.Request(start=pose(1.0, 1.2, 0.0), path=path, section_start=[0],
                                                  from_pose=0, drivable_areas=[polygon(GARDEN)], obstacles=[],
                                                  temporary_obstacles=[polygon(seen)]), CutPlan.Response())
-    assert cut(make(transit_search_limit=0.3)).success
+    assert cut(make(transit_search_limit=19.0)).success
     monkeypatch.setattr(os_module, 'cut_plan', late)
-    got = cut(make(transit_search_limit=0.3))
+    got = cut(make(transit_search_limit=19.0))
     assert (got.success, got.code, list(got.piece_first)) == (False, 'SEARCH_LIMIT', [])
-    assert got.message == 'cutting the plan failed: not done in 0.3 s (transit_search_limit, 20 s at most)'
-    monkeypatch.setattr(os_module, 'CUT_LIMIT', 0.3)
+    assert got.message == 'cutting the plan failed: not done in 19 s (transit_search_limit, 20 s at most)'
+    monkeypatch.setattr(os_module, 'CUT_LIMIT', 19.0)
     for limit in (0.0, 60.0):
         assert cut(make(transit_search_limit=limit)).code == 'SEARCH_LIMIT'
 
