@@ -1,7 +1,7 @@
 """The processes of their own that plan (set_workers): an area's plans round its slots by the edge at once, the plans of
 callers on threads of their own at once, the same plans as in the caller's. Started fresh (spawn), not forked from a
-process with threads of its own, at the lowest priority (POOL_NICE). A planning stopped from outside
-(progress.stoppable) ends the ones at its plans."""
+process with threads of its own, at the lowest priority (POOL_NICE), gone with the process that started them. A planning
+stopped from outside (progress.stoppable) ends the ones at its plans."""
 
 import functools
 import multiprocessing
@@ -41,6 +41,13 @@ def _low() -> None:  # (each process of the pool as it starts)
         os.nice(POOL_NICE)
     except OSError:  # (not allowed: as it is)
         pass
+    threading.Thread(target=_end_with_parent, daemon=True).start()
+
+
+def _end_with_parent() -> None:
+    """Ends this process when the one that started it is gone: killed (out of memory, say) it can't end them itself."""
+    multiprocessing.parent_process().join()
+    os._exit(1)
 
 
 def _pool() -> Optional[ProcessPoolExecutor]:

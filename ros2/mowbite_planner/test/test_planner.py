@@ -6,6 +6,7 @@ import math
 import os
 import random
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -2550,6 +2551,23 @@ def test_workers_plan_at_the_lowest_priority():
     finally:
         planner.set_workers(0)
     assert os.nice(0) == before
+
+
+def test_the_pool_ends_with_its_parent():
+    """The process planning killed: the pool's end too, the one at a plan and the idle one (each of them keeps stdout
+    open, run waits for that)."""
+    code = '''if True:
+        import os, signal, sys, timeit
+        sys.path.insert(0, sys.argv[1])
+        from mowbite_planner import pool
+        pool.set_workers(2)
+        busy = pool._pool().submit(timeit.timeit, 'pass', number=10 ** 10)
+        assert pool._pool().submit(divmod, 7, 2).result(60) == (3, 1)
+        print(len(pool._pool()._processes), busy.running(), flush=True)
+        os.kill(os.getpid(), signal.SIGKILL)'''
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+    done = subprocess.run([sys.executable, '-c', code, folder], stdout=subprocess.PIPE, timeout=30)
+    assert done.stdout.split() == [b'2', b'True'] and done.returncode == -9
 
 
 def test_a_broken_pool_is_replaced():
