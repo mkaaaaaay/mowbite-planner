@@ -21,7 +21,7 @@ from .bodyfit import _assemble, _field_turns, _lanes_field, _round_corners, _tur
 from .complete import leftovers
 from .config import (LEFT_PIECE, LEFT_TOTAL, LEFT_TUFT, SPACING_CANDIDATES, TRACK, XY, ZERO_TURN, CoveragePlan,
                      NothingLeft, PlannerConfig, PlanningError)
-from .geometry import clean_polygon, polygonal, polygons, rings, shapeless, subtract
+from .geometry import clean_polygon, closed_polygon, polygonal, polygons, ring_warnings, rings, subtract
 from .handover import _origins, _stats, _warn
 from .lanes import lane_angle
 from .objective import LEFT_GAIN
@@ -32,7 +32,7 @@ from .loopfit import _smooth_spins, fit_rings
 from .rings import _Route
 from .rounds import _completed, _final, _footprint, _in_nooks, _point, fill_field
 from .space import _check_coordinates, build_space, loop_footprint, margins_of
-from .ends import left_ends
+from .ends import away_ends, left_ends
 from .starts import Arrives, backed_out, reached_starts
 from .spacing import left_alone, left_whole, strip_between_lanes, turn_places
 from .sweep import plan_footprint, swept_area  # noqa: F401 (planner.plan_footprint as before)
@@ -135,7 +135,7 @@ def _coverage(boundary, obstacles, cfg: PlannerConfig, start, end, drivable, kee
     done = None
     try:
         done = reached_starts(plan, arrives, back) if arrives is not None else \
-            left_ends(backed_out(plan) if back else plan)
+            left_ends(backed_out(plan) if back else away_ends(plan))
         # (not where the ways it may ask about ran out: none are left for a second plan)
         lost = bool(plan.recorded_loops) and _left_out(done) > 0 and not done.stats['starts']['untried']
     except PlanningError:
@@ -178,7 +178,7 @@ class _Area:
     def lawn(self):
         """The lawn as drawn: the area but its obstacles and the areas to keep out of or not to mow."""
         if self._lawn is None:
-            self._lawn = subtract(clean_polygon(self.boundary), [clean_polygon(o) for o in list(self.obstacles) +
+            self._lawn = subtract(clean_polygon(self.boundary), [closed_polygon(o) for o in list(self.obstacles) +
                                                                  list(self.keep_out) + list(self.unmowed)])
         return self._lawn
 
@@ -418,7 +418,7 @@ def _plan_coverage(boundary: Sequence[Sequence[float]], obstacles: Sequence[Sequ
     route.own_ends = own_ends
     if space.recorded_off:
         route.warnings.append('recorded_loop ignored: ' + space.recorded_off)
-    route.warnings += shapeless(obstacles, space.area) + [cfg.offset_floored] * bool(cfg.offset_floored)
+    route.warnings += ring_warnings(obstacles, keep_out, unmowed, space.area) + [w for w in (cfg.offset_floored,) if w]
     if mowed is None:
         mow_parts(route, rings_of, passes, zones, narrow, [ring for kind, ring in rings(space.free) if kind == 'hole'],
                   start_xy, _point(end), {id(lane): f'cell-{pi}-{ci}' for pi, (_, cells) in enumerate(passes)

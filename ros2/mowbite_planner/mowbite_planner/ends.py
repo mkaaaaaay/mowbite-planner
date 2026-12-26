@@ -1,24 +1,37 @@
 """Where mower_logic gets from a section's end to the next one's start itself (no arrives, see starts.py): where it'd
 turn there with no room for the body (sections close together, a turn _fit_body refused: Review 19), the end and the
-start left out as far as it takes for that way to fit (sweep.fits_over) (mkay 24.11.: no turn where the body has no room, unmowed rather
-than a contact; with back_out a section ends backing up first, starts.backed_out)."""
+start left out as far as it takes for that way to fit (left_ends, sweep.fits_over) (mkay 24.11.: no turn where the body
+has no room, unmowed rather than a contact; with back_out a section ends backing up first, starts.backed_out). And
+where it'd turn towards wherever it goes from there, the dock (the plan's end, a section's with the next one further
+off): on from there forwards to where the body turns, else ended earlier (away_ends)."""
 
 import dataclasses
 import heapq
 import math
-from typing import Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
+
+from shapely.geometry import Point
 
 from .bodyfit import unchecked_said
-from .config import CoveragePlan
+from .config import TRANSIT, CoveragePlan, SegmentInfo
+from .drive import keeps_margin
+from .handover import _lengths
+from .maneuvers import join, path_length, sample_arc, sample_straight
 from .mathutil import Pose2D
 from .starts import BACK_OUT_MAX, _at, _bounds, _rebuilt
-from .sweep import SECTION_NEAR, fits_over, plan_footprint, swept_area
+from .sweep import SECTION_NEAR, fits_over, on_recorded, plan_footprint, recorded_footprint, swept_area
 
 # poses tried OVER_STEP m of path apart for where a section ends and where the next one starts, those with BACK_OUT_MAX
 # m of either left out at most first, then any further on OVER_FAR apart; OVER_TRIES ways of each a place at most
 OVER_STEP = 1.0
 OVER_FAR = 1.0
 OVER_TRIES = 20000
+# away_ends: an arc of turn_radius (AWAY_RADIUS at least) or AWAY_WIDER times that (along a wall the rear swings out
+# less on a wider one) by AWAY_TURNS (rad) either way, then up to AWAY_ON m straight on
+AWAY_RADIUS = 0.3
+AWAY_WIDER = (1.0, 2.0, 4.0)
+AWAY_TURNS = tuple(math.radians(a) for a in range(15, 181, 15))
+AWAY_ON = 1.5
 
 
 def left_ends(plan: CoveragePlan) -> CoveragePlan:
@@ -101,6 +114,135 @@ def left_ends(plan: CoveragePlan) -> CoveragePlan:
         out.warnings.append('a place where mower_logic would turn between sections with no room for the body, leaving '
                             'out more doesn\'t help: the rest of the plan left out from (%.2f, %.2f)' % tuple(stuck[0]))
     return out
+
+
+def away_ends(plan: CoveragePlan) -> CoveragePlan:
+    """Without arrives and back_out: where the plan ends (and a section with the next one starting further off than
+    SECTION_NEAR, see left_ends) mower_logic turns on the spot towards wherever it goes from there: where the body
+    doesn't turn whatever way it's going to, the path goes on forwards, on an arc and straight on, to the closest place
+    it does (_away: a TRANSIT, maneuver 'away'; all of it stays mowed), else from the last pose before it such a way
+    leaves or the body turns at, the rest left out (mkay 24.11.: unmowed rather than a turn with no room). Where there's
+    none in the section it ends as planned (stuck). stats['away_ends']: {'places': [[x, y, m on from there]], 'ended':
+    [[x, y, m left out]], 'stuck': [[x, y]], 'unmowed_m2'}."""
+    fp = plan_footprint(plan, blade=False)
+    bounds = _bounds(plan) if fp is not None and plan.poses else []
+    poses = plan.poses
+    recorded = recorded_footprint(plan, blade=True)
+    mild = on_recorded(plan.segments, recorded[1], len(poses)) if recorded is not None else None
+    keeps = plan_footprint(plan)  # (the way's part of the plan: with the blade)
+    places, ended, stuck = [], [], []  # type: Tuple[List[list], List[list], List[list]]
+    ways, cut = {}, []
+    for n, (first, e) in enumerate(bounds):
+        p = poses[e]
+        if n + 1 < len(bounds):
+            q = poses[bounds[n + 1][0]]
+            if math.hypot(q.x - p.x, q.y - p.y) <= SECTION_NEAR:
+                continue
+        if next((s.reverse for s in reversed(plan.segments) if s.start <= e <= s.end), False) or _turns(fp, p):
+            continue
+        d, looked = 0.0, -OVER_STEP
+        for i in range(e, first, -1):  # (two poses of it kept)
+            q = poses[i]
+            d += math.hypot(poses[i + 1].x - q.x, poses[i + 1].y - q.y) if i < e else 0.0
+            way = [] if i < e and _turns(fp, q) else None
+            if way is None and d >= looked + OVER_STEP:
+                looked = d
+                way = _away(plan, fp, keeps, recorded[0] if mild is not None and mild[i] else None,
+                            poses[max(first, i - 6):i], q)
+            if way is not None:
+                break
+        else:
+            stuck.append(_at(p))
+            continue
+        if way:
+            ways[i] = way
+            places.append(_at(q) + [round(path_length(way), 2)])
+        if i < e:
+            cut.append((i + 1, e + 1))
+            ended.append(_at(p) + [round(d, 2)])
+    if not places and not ended and not stuck:
+        return plan
+    report = {'places': places, 'ended': ended, 'stuck': stuck, 'unmowed_m2': 0.0}
+    out = dataclasses.replace(plan, stats=dict(plan.stats, away_ends=report), warnings=list(plan.warnings))
+    if cut:
+        out = _rebuilt(out, cut, {})
+    if ways:
+        out = _gone_on(out, {_at_index(cut, i): way for i, way in ways.items()})
+    if cut or ways:
+        out = dataclasses.replace(out, stats=dict(out.stats, **_lengths(out.poses, out.segments)))
+    if ended:
+        width = plan.config.mower_width
+        report['unmowed_m2'] = round(swept_area(plan, width).difference(swept_area(out, width)).area, 3)
+        out.warnings.append(f'{len(ended)} places where the path ended with no room for the body to turn on the spot '
+                            f'and no way on from there: ended earlier, {sum(m for _, _, m in ended):.1f} m of the path '
+                            f'left out, {report["unmowed_m2"]:.2f} m2 more unmowed: at ' +
+                            ', '.join(f'({x:.2f}, {y:.2f})' for x, y, _ in ended))
+    if stuck:
+        out.warnings.append(f'{len(stuck)} places where the path ends with no room for the body to turn on the spot, '
+                            'mower_logic may turn there: at ' + ', '.join(f'({x:.2f}, {y:.2f})' for x, y in stuck))
+    return out
+
+
+def _turns(fp, p: Pose2D) -> bool:
+    """Whether the body turns on the spot at p into any heading, either way round."""
+    return fp.fits_turn(p.x, p.y, p.yaw, p.yaw + math.pi)
+
+
+def _away(plan: CoveragePlan, fp, keeps, loop, before: List[Pose2D], p: Pose2D) -> Optional[List[Pose2D]]:
+    """The shortest way on from p (first) to where the body turns whatever way (_turns), see AWAY_TURNS, keeping
+    spin_margin on its arc where one does; None where none fits. loop: the recorded loop's Footprint where p is on it
+    (the way fits in it or as ever, the plan's own check)."""
+    step = plan.config.waypoint_spacing or 0.1
+    least = max(AWAY_RADIUS, plan.config.turn_radius)
+    room = plan.robot_space
+    best: List[Optional[Tuple[float, List[Pose2D]]]] = [None, None]
+    for radius, turn in ((least * w, side * a) for w in AWAY_WIDER for a in AWAY_TURNS for side in (1.0, -1.0)):
+        if all(best) and radius * abs(turn) >= best[0][0]:
+            continue
+        arc = sample_arc(p.x, p.y, p.yaw, radius, turn, step)
+        q = arc[-1]
+        on = sample_straight(q.x, q.y, q.x + AWAY_ON * math.cos(q.yaw), q.y + AWAY_ON * math.sin(q.yaw), q.yaw, step)
+        length = path_length(arc)
+        fits = [keeps.fits_pose(o.x, o.y, o.yaw) or loop is not None and loop.fits_pose(o.x, o.y, o.yaw)
+                for o in arc[1:]]
+        if not all(fits):
+            continue
+        for k, o in enumerate(on):
+            if k and not keeps.fits_pose(o.x, o.y, o.yaw):
+                break
+            m = length + math.hypot(o.x - q.x, o.y - q.y)
+            if best[0] is not None and m >= best[0][0]:
+                break
+            if room.covers(Point(o.x, o.y)) and _turns(fp, o):
+                way = join(arc, on[:k + 1]) if k else arc
+                kept = keeps_margin(fp, step, before, way, o.yaw)
+                if best[not kept] is None or m < best[not kept][0]:
+                    best[not kept] = m, way
+                break
+    got = best[0] or best[1]
+    return got[1] if got is not None else None
+
+
+def _at_index(cut: List[Tuple[int, int]], i: int) -> int:
+    """Pose i's index with the ranges cut left out."""
+    return i - sum(b - a for a, b in cut if b <= i)
+
+
+def _gone_on(plan: CoveragePlan, ways: Dict[int, List[Pose2D]]) -> CoveragePlan:
+    """plan with each of ways (from the last pose of a section, by its index: that pose first) put in after it."""
+    poses: List[Pose2D] = []
+    index, segments = [], []
+    for i, p in enumerate(plan.poses):
+        index.append(len(poses))
+        poses.append(p)
+        poses.extend(ways[i][1:] if i in ways else ())
+    for k, s in enumerate(plan.segments):
+        segments.append(dataclasses.replace(s, start=index[s.start], end=index[s.end]))
+        if s.end in ways and (k + 1 == len(plan.segments) or plan.segments[k + 1].section != s.section):
+            segments.append(SegmentInfo(TRANSIT, index[s.end], index[s.end] + len(ways[s.end]) - 1, False, 'away',
+                                        s.section, s.source))
+    return dataclasses.replace(plan, poses=poses, segments=segments, section_starts=[
+        index[i] for i in plan.section_starts])
 
 
 def _pair(fp, poses: List[Pose2D], back: List[bool], ends: List[Tuple[float, int]],

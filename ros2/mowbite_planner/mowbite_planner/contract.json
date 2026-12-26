@@ -7,11 +7,11 @@
     "SUPERSEDED": -32003
   },
   "files_version": 1,
-  "interface": 8,
+  "interface": 9,
   "interfaces": {
     "mowbite_planner_interfaces/srv/PlanCoverage": "0bbf84236b6af324eaab8b8f100ca02d839f1e0666ebe8b05ee154ab97b70b2f",
     "mowbite_planner_os_interfaces/srv/CutPlan": "8d0fb7c8953fa03132506622317f202ca065ab2589da2dc966464ef971cec693",
-    "mowbite_planner_os_interfaces/srv/PlanTransit": "1ab6a4898b0dc951296aae463227e29f2c81225c55e03759bb53155267b333af"
+    "mowbite_planner_os_interfaces/srv/PlanTransit": "f99092f799491f7bef4bdef6d3c465e3b585ae9fce54f7dbbd9faf45649ddcbc"
   },
   "map_fields": [
     "recorded_body",

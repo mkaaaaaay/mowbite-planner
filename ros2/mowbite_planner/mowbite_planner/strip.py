@@ -20,7 +20,7 @@ from shapely.geometry import Point
 from .backing import S_STEEP, SHIFT, WHY, forced
 from .config import (DRIVE_SPIN_MARGIN, LANE, STRIP_NO_TURN_ROOM, STRIP_OBSTACLE, STRIP_TOO_LONG, STRIP_TOO_NARROW,
                      TRANSIT, XY, CoveragePlan, PlannerConfig, PlanningError, SegmentInfo)
-from .geometry import QUAD_SEGS, clean_polygon, inset, joined, polygonal, polygons, union
+from .geometry import QUAD_SEGS, clean_polygon, inset, joined, polygonal, polygons, ring_warnings, union
 from .handover import _lengths
 from .maneuvers import path_length
 from .mathutil import Pose2D, normalize_angle
@@ -409,7 +409,9 @@ def planned(boundary, obstacles, cfg: PlannerConfig, start, drivable=(), keep_ou
         for out in _ways_out(space, room, c, way, rows, ext):
             plan = _entered(space, room, cfg, c, out, rows, skipped)
             if gets_off(plan, arrives):
-                return dataclasses.replace(plan, stats=dict(plan.stats, planning_time=time.perf_counter() - t0))
+                return dataclasses.replace(plan, stats=dict(plan.stats, planning_time=time.perf_counter() - t0),
+                                           warnings=plan.warnings + ring_warnings(obstacles, keep_out, unmowed,
+                                                                                  space.area))
         stays.append(way.poses[-1])
     # (as any plan: unmowed rather than a turn with no room or a mower that stays there, mkay 24.11.)
     raise PlanningError('drive strip: no way out again: backed out to the entrance the mower doesn\'t get away from '

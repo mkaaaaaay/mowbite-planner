@@ -37,14 +37,12 @@ def key(poses):
 
 @pytest.fixture(scope='module')
 def plans():
-    """The plan with the nooks and without."""
-    real = planner._in_nooks
-    planner._in_nooks = lambda area, plan: plan
-    try:
-        without = plan_coverage(LAWN, [BED], CFG)
-    finally:
-        planner._in_nooks = real
-    return without, plan_coverage(LAWN, [BED], CFG)
+    """The plan with the nooks and without, both without the way on from where they end (ends.away_ends)."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(planner, 'away_ends', lambda plan: plan)
+        nooked = plan_coverage(LAWN, [BED], CFG)
+        patch.setattr(planner, '_in_nooks', lambda area, plan: plan)
+        return plan_coverage(LAWN, [BED], CFG), nooked
 
 
 def test_nooks_mowed(plans):
@@ -69,7 +67,10 @@ def test_nooks_mowed(plans):
             # (a drive's first pose, the move's last, may face along the chord of its arc)
             assert all(angle_diff(a.yaw, b.yaw) <= math.hypot(b.x - a.x, b.y - a.y) / 0.38 + math.radians(5.0)
                        for a, b in zip(way, way[1:]))
-    assert key(plan_coverage(LAWN, [BED], CFG).poses) == key(plan.poses)
+    # (the way on to where the body turns comes after all of it)
+    whole = plan_coverage(LAWN, [BED], CFG)
+    m = len(whole.poses) if whole.segments[-1].maneuver != 'away' else whole.segments[-1].start + 1
+    assert key(whole.poses[:m]) == key(plan.poses) and not any(rules(whole).values())
 
 
 def test_points_looked_up_in_prepared_areas(monkeypatch):
@@ -83,6 +84,7 @@ def test_points_looked_up_in_prepared_areas(monkeypatch):
 
 def test_nooks_only_as_far_as_the_search_goes(plans, monkeypatch):
     """No states left to look at: the plan as without, never none; mop_up off: not asked for."""
+    monkeypatch.setattr(planner, 'away_ends', lambda plan: plan)
     monkeypatch.setattr(nooks, 'STATES', 0)
     plan = plan_coverage(LAWN, [BED], CFG)
     assert key(plan.poses) == key(plans[0].poses) and plan.stats['nooks']['passes'] == 0

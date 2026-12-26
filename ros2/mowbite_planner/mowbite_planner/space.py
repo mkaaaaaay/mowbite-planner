@@ -13,8 +13,8 @@ from .config import (_BODY_SPACE, _BODY_SPACES, _KEPT_LOCK, DRAWN_CENTRE, DRAWN_
                      MAX_BLADE_OFFSET, ON_EDGE, RECORDED_KEEP, RECORDED_MITRE, RECORDED_OFF, RECORDED_SLACK,
                      STRIP_TOO_NARROW, XY, PlannerConfig, PlanningError, _keep)
 from .footprint import TURN_STEP, Blade, Footprint
-from .geometry import (JOIN_MITRE, QUAD_SEGS, clean_polygon, inset, joined, polygonal, polygons, rings, subtract,
-                       union)
+from .geometry import (JOIN_MITRE, QUAD_SEGS, clean_polygon, closed_polygon, inset, joined, polygonal, polygons, rings,
+                       subtract, union)
 from .mathutil import normalize_angle
 
 
@@ -52,7 +52,7 @@ def _edge_slot_count(boundary, obstacles, cfg: PlannerConfig, drivable, keep_out
     if not cfg.body:
         return 0
     area = clean_polygon(boundary)
-    away_from = [clean_polygon(w) for w in list(obstacles) + list(keep_out)]
+    away_from = [closed_polygon(w) for w in list(obstacles) + list(keep_out)]
     margin_of = [cfg.obstacle_margin if m is None else m for m in margins]
     margin_of += [cfg.obstacle_margin] * (len(obstacles) + len(keep_out) - len(margin_of))
     return sum(1 for g in _edge_gaps(area, list(drivable) + list(reach_over), away_from, margin_of, cfg)
@@ -218,7 +218,7 @@ def _body_space(outlines: List[Sequence[Sequence[float]]], away_from: List[Seque
             side = max(abs(y) for _, y in cfg.body_outline)
             inner = []
             for ring, corners, m in zip(away_from, away_bodies, margin_of):
-                w = rest = clean_polygon(ring)
+                w = rest = closed_polygon(ring)
                 if corners in (DRAWN_CENTRE, DRAWN_LOOP):
                     rest = w.difference(_driven(*_bands([ring], [corners], cfg.body_outline)))
                     # (a hard line's parts: never less than its own, whatever slack m is)
@@ -432,7 +432,7 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
         raise PlanningError('the boundary needs at least 3 points that enclose an area')
     # with the body checked the loops keep it an obstacle's margin (an area's to keep out of) off its real edge: the
     # obstacle that much bigger where that's further than they keep off the outline
-    away_from = [clean_polygon(w) for w in list(obstacles) + list(keep_out)]
+    away_from = [closed_polygon(w) for w in list(obstacles) + list(keep_out)]
     keep = [m + cfg.simplify_tolerance + cfg.wall_half + w for m, w in zip(margin_of, walls)]
     grown = [w.buffer(k - centre, QUAD_SEGS) if cfg.body and k > centre + 1e-9 else w for w, k in zip(away_from, keep)]
     # (and the gaps between two too narrow for the body, see _gaps, or between one and the edge, see _edge_gaps)
@@ -454,8 +454,8 @@ def build_space(boundary, obstacles, drivable, keep_out, reach_over, margin_of: 
         free = polygonal(free.difference(union(grown[len(obstacles):])))
     # the blade off the areas not to mow next to this one and the navigation areas outside it: the first loop half the
     # mower width off their lines
-    unmowed_space = union(clean_polygon(u) for u in unmowed)
-    blade_off = union([unmowed_space] + [clean_polygon(r).difference(area) for r in reach_over
+    unmowed_space = union(closed_polygon(u) for u in unmowed)
+    blade_off = union([unmowed_space] + [closed_polygon(r).difference(area) for r in reach_over
                                        if not cfg.blade_over_navigation])
     if not blade_off.is_empty:
         free = polygonal(free.difference(blade_off.buffer(max(0.0, half - first), QUAD_SEGS)))

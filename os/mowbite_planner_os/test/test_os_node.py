@@ -561,6 +561,27 @@ def test_plan_transit_drive_on(make, monkeypatch):
 
 
 @fake_only
+def test_plan_transit_blade_on(make, monkeypatch):
+    """~/plan_transit's blade_off_areas: taken with blade_on only, none unless given; its limits transit_route's."""
+    asked = []
+    monkeypatch.setattr(os_module, 'plan_transit', lambda *args, **kw: asked.append(list(kw.get('blade_off', ()))) or
+                        transit_route.Transit([Pose2D(1.0, 1.0, 0.0)] * 3, 1.0, [], 0.0, 0.0, []))
+    node = make()
+    assert not PlanTransit.Request().blade_on and list(PlanTransit.Request().blade_off_areas) == []
+    off = [(8.0, 1.0), (9.0, 1.0), (9.0, 2.0), (8.0, 2.0)]
+    for fields in ({}, {'blade_off_areas': [polygon(off)]}, {'blade_on': True},
+                   {'blade_on': True, 'blade_off_areas': [polygon(off)]}):
+        assert transit(node, (1.0, 1.0, 0.0), (6.5, 4.0, 0.0), **fields).success
+    assert asked[:3] == [[], [], []] and [[tuple(p) for p in ring] for ring in asked[3]] == [off]
+    with open(TRANSIT_SRV) as f:
+        text = ' '.join(f.read().replace('#', ' ').split())
+    r = transit_route
+    for said in (f'{r.START_DEPTH} m at most, it may stay that deep within {r.BLADE_NEAR} m',
+                 f'{r.SEEN_GOAL} m into an obstacle drawn'):
+        assert said in text, said
+
+
+@fake_only
 def test_plan_transit_turns_away(make, monkeypatch):
     """~/plan_transit turns away where no way leaves the start (turn_off), arrives doesn't (the plans)."""
     asked = []

@@ -8,7 +8,7 @@ from typing import Iterator, List, Optional, Sequence, Tuple
 from shapely.geometry import Point, Polygon
 
 from mowbite_planner.config import XY
-from mowbite_planner.geometry import clean_polygon, inset, polygons
+from mowbite_planner.geometry import clean_polygon, closed_polygon, inset, polygons
 from mowbite_planner.lead import LEAD_TURN
 from mowbite_planner.mathutil import Pose2D, angle_diff
 
@@ -32,7 +32,7 @@ def _loop(at: Pose2D, areas: Sequence[Sequence[Sequence[float]]], obstacles: Seq
     p, best = Point(at.x, at.y), None
     for k, rings in enumerate((areas, obstacles)):
         for ring in rings:
-            for poly in polygons(clean_polygon(ring)):
+            for poly in polygons((closed_polygon if k else clean_polygon)(ring)):
                 far = poly.exterior.distance(p)
                 if far <= NEAR and (best is None or far < best[0]):
                     best = far, Polygon(poly.exterior), k == 0

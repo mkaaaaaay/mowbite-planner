@@ -29,6 +29,8 @@ QUAD_SEGS = 9
 # m, the widest gap between areas closed round by two of them or more that's taken as part of them (joined): drawn
 # areas meant to meet leave such slivers (a straight line along a curved edge); the body may go over them
 JOIN_GAP = 0.05
+# m2 an obstacle's line goes round twice for crossed to tell of it
+TWICE = 0.05
 
 
 def joined(polys: Sequence) -> object:
@@ -92,6 +94,35 @@ def clean_polygon(points: Sequence[Sequence[float]]):
     return polygonal(poly)
 
 
+def closed_polygon(points: Sequence[Sequence[float]]):
+    """clean_polygon of an obstacle or an area to keep out of: everything its line goes round, also what it goes round
+    twice (recorded driving round it one and a half times or twice: by clean_polygon's rule that's outside of it)."""
+    poly = clean_polygon(points)
+    if poly.is_empty:
+        return poly
+    pts = [(float(p[0]), float(p[1])) for p in points]
+    if Polygon(pts).is_valid:
+        return poly
+    whole = polygonal(unary_union(list(polygonize(unary_union(LineString(pts + [pts[0]]))))))
+    # (nothing gone round twice: as clean_polygon has it, to the bit)
+    return whole if whole.area > poly.area + 1e-9 else poly
+
+
+def crossed(rings: Sequence[Sequence[Sequence[float]]], area, what: str = 'obstacles') -> List[str]:
+    """The warning where the line of some of these rings (obstacles) in area goes round a part of them twice (TWICE m2
+    at least: not the bit where a recording ends past its start), see closed_polygon. [] where none."""
+    twice = []
+    for r in rings:
+        whole = closed_polygon(r)
+        if not whole.is_empty and whole.area - clean_polygon(r).area >= TWICE and whole.intersects(area):
+            twice.append(whole.representative_point())
+    if not twice:
+        return []
+    return [f'{len(twice)} {what} with a line that crosses itself and goes round a part of them twice (recorded '
+            'driving round more than once?), kept out of everything inside it: record them again going round once, the '
+            f'first at ({twice[0].x:.2f}, {twice[0].y:.2f})']
+
+
 def shapeless(rings: Sequence[Sequence[Sequence[float]]], area, what: str = 'obstacles') -> List[str]:
     """The warning where some of these rings (obstacles) with a point in area have no area themselves (fewer than 3
     points, or all on one line, see clean_polygon): left out, the plan goes over where they are. [] where none."""
@@ -101,6 +132,12 @@ def shapeless(rings: Sequence[Sequence[Sequence[float]]], area, what: str = 'obs
     x, y = gone[0][0][0], gone[0][0][1]
     return [f'{len(gone)} {what} left out, no area (fewer than 3 points, or all on one line), the first at '
             f'({float(x):.2f}, {float(y):.2f})']
+
+
+def ring_warnings(obstacles, keep_out, unmowed, area) -> List[str]:
+    """What a plan of area says of its obstacles' lines, and its areas' to keep out of or not to mow."""
+    return shapeless(obstacles, area) + crossed(obstacles, area) + crossed(keep_out, area, 'areas to keep out of') + \
+        crossed(unmowed, area, 'areas not to mow')
 
 
 def union(geoms: Iterable) -> object:

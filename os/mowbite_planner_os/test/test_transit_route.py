@@ -1547,3 +1547,130 @@ def test_cut_back_onto_the_loop(aside):
     cut = transit_route.cut_plan(start, poses, [0], first, [seen], cfg, way, [smaller])
     assert cut.pieces and cut.pieces[-1][1] == len(poses) - 1 and cut.left_out_from == len(poses)
     assert poses[cut.pieces[-1][0]].x < 10.0
+
+
+# the blade on along the way (round an object, on to the next path): a lawn, a path (navigation) along its south side
+# and one in an inside corner of an L
+SIDE = [(-1.0, -1.5), (11.0, -1.5), (11.0, 0.0), (-1.0, 0.0)]
+OBLONG = [(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0)]
+CFG = PlannerConfig(**TRON)
+BLADE = {'mower_width': 0.38, 'blade_ahead': 0.23, 'edge_margin': 0.05}
+
+
+def reach_over(cfg, start, poses, areas):
+    """m the blade's disc reaches over areas along poses at most, its middle worked out here, 1 cm apart, turning on
+    the spot too."""
+    over, at = 0.0, []
+    before = Pose2D(*start)
+    for p in poses:
+        n = max(1, int(math.hypot(p.x - before.x, p.y - before.y) / 0.01), int(angle_diff(p.yaw, before.yaw) / 0.05))
+        d = math.remainder(p.yaw - before.yaw, 2.0 * math.pi)
+        at += [(before.x + (p.x - before.x) * k / n, before.y + (p.y - before.y) * k / n, before.yaw + d * k / n)
+               for k in range(n + 1)]
+        before = p
+    for x, y, yaw in at:
+        q = Point(x + cfg.blade_ahead * math.cos(yaw), y + cfg.blade_ahead * math.sin(yaw))
+        for a in areas:
+            over = max(over, 0.5 * cfg.mower_width - Polygon(a).distance(q))
+    return over
+
+
+@pytest.mark.parametrize('start,goal,x', [((2.0, 0.24, 0.0), (8.0, 0.24, 0.0), 5.0), ((8.0, 0.3, math.pi),
+                                                                                   (2.0, 0.3, math.pi), 5.0),
+                                          ((2.0, 0.6, 0.0), (8.0, 0.6, 0.0), 4.0)])
+def test_blade_on_kept_off_the_navigation_areas(start, goal, x):
+    """Round an object with the blade on: never over the navigation area beside the lawn (Vollpruefung 4, pl02 F1), which
+    it is without blade_off where the object leaves room by the edge only."""
+    cfg = dataclasses.replace(CFG, **BLADE)
+    seen = [circle(x, 1.05, 0.35)]
+    kw = dict(temporary=seen, turn_off=True, max_outside=0.3)
+    got = plan_transit(start, goal, [OBLONG], [], cfg, blade_off=[SIDE], **kw)
+    assert reach_over(cfg, start, got.poses, [SIDE]) <= 0.004
+    assert math.hypot(got.poses[-1].x - goal[0], got.poses[-1].y - goal[1]) < 1e-6
+
+
+def test_blade_on_no_way():
+    """Only by reaching over the path: no way with the blade on (the robot goes with it off), one without."""
+    cfg = dataclasses.replace(CFG, **BLADE)
+    strip = [(0.0, 0.0), (10.0, 0.0), (10.0, 0.9), (0.0, 0.9)]
+    seen = [[(4.8, 0.4), (5.2, 0.4), (5.2, 0.9), (4.8, 0.9)]]
+    start, goal, kw = (2.0, 0.45, 0.0), (8.0, 0.45, 0.0), dict(temporary=seen, turn_off=True, max_outside=0.3)
+    free = plan_transit(start, goal, [strip], [], cfg, **kw)
+    assert reach_over(cfg, start, free.poses, [SIDE]) > 0.004
+    with pytest.raises(PlanningError) as e:
+        plan_transit(start, goal, [strip], [], cfg, blade_off=[SIDE], **kw)
+    assert e.value.word in ('', 'NO_WAY', 'START_OUTSIDE') and 'blade' in str(e.value)
+
+
+def test_blade_on_over_already():
+    """A start a bit over the area already (the mower off the loop it mows along it): it stays that deep near there at
+    most, off it further on; more than START_DEPTH: none."""
+    cfg = dataclasses.replace(CFG, **BLADE)
+    start, goal = (2.0, 0.16, 0.0), (8.0, 0.5, 0.0)
+    got = plan_transit(start, goal, [OBLONG], [], cfg, blade_off=[SIDE], max_outside=0.3)
+    assert reach_over(cfg, start, got.poses, [SIDE]) <= 0.03 + 0.004
+    far = [p for p in got.poses if math.hypot(p.x - start[0], p.y - start[1]) > 1.3]
+    assert reach_over(cfg, (far[0].x, far[0].y, far[0].yaw), far, [SIDE]) <= 0.004
+    with pytest.raises(PlanningError, match='at the start already'):
+        plan_transit((2.0, 0.12, 0.0), goal, [OBLONG], [], cfg, blade_off=[SIDE], max_outside=0.3)
+
+
+def test_blade_off_areas_covered_by_the_lawn():
+    """What the lawn covers of an area doesn't count, nothing left: the same way as without."""
+    cfg = dataclasses.replace(CFG, **BLADE)
+    inside = [(4.0, 2.0), (6.0, 2.0), (6.0, 3.0), (4.0, 3.0)]
+    a, b = (plan_transit((2.0, 2.5, 0.0), (8.0, 2.5, 0.0), [OBLONG], [], cfg, **kw)
+            for kw in ({}, {'blade_off': [inside]}))
+    assert a.poses == b.poses
+
+
+@pytest.mark.parametrize('kind', ['hard', 'centre', 'wall'])
+@pytest.mark.parametrize('heading', [True, False])
+def test_goal_not_into_what_is_drawn(kind, heading):
+    """A goal with the nose in an obstacle drawn: refused past SEEN_GOAL as for a temporary obstacle (Vollpruefung 4,
+    pl02 F2), a thin wall too."""
+    front = max(x for x, _ in CFG.body_outline)
+    side = max(abs(y) for _, y in CFG.body_outline)
+    wall = [(7.0, 1.0), (7.06 if kind == 'wall' else 9.0, 1.0), (7.06 if kind == 'wall' else 9.0, 5.0), (7.0, 5.0)]
+    line = 7.0 + (side if kind == 'centre' else 0.0)
+    bodies = ((wall, 'centre' if kind == 'centre' else 'hard'),)
+
+    def go(deep):
+        goal = (line - front + deep, 3.0) + ((0.0,) if heading else ())
+        return plan_transit((2.0, 3.0, 0.0), goal, [OBLONG], [wall], CFG, bodies=bodies, max_outside=0.3)
+    if heading:
+        assert go(0.02).goal_outside > 0
+        with pytest.raises(PlanningError) as e:
+            go(0.15)
+        assert e.value.word == 'GOAL_OUTSIDE'
+        return
+    try:
+        poses = go(0.15).poses
+    except PlanningError as e:
+        assert e.word in ('GOAL_OUTSIDE', '')
+        return
+    body = Footprint(Polygon(OBLONG), CFG.body_outline).body(poses[-1].x, poses[-1].y, poses[-1].yaw)
+    assert transit_route._barred_depth(Polygon(wall), body) <= side + 0.031
+
+
+@pytest.mark.parametrize('bodies', [(), ((OBLONG, 'hard'),)])
+@pytest.mark.parametrize('edges', ['recorded', 'hard'])
+def test_goal_past_an_edge_as_before(edges, bodies):
+    """Where the way to the dock ends the body may reach past the lawn's edge, a hard one too (one hard area makes them
+    all hard for the way home): there max_outside goes on counting alone."""
+    front = max(x for x, _ in CFG.body_outline)
+    cfg = dataclasses.replace(CFG, edges=edges)
+    got = plan_transit((2.0, 3.0, 0.0), (10.0 - front + 0.2, 3.0, 0.0), [OBLONG], [], cfg, bodies=bodies,
+                       max_outside=0.3)
+    assert got.goal_outside > 0
+
+
+@pytest.mark.parametrize('rounds', [1, 1.5, 2])
+@pytest.mark.parametrize('temporary', [False, True])
+def test_obstacle_gone_round_twice(rounds, temporary):
+    """An obstacle whose line goes round it more than once is one all the same: the way goes round, not through."""
+    n = int(16 * rounds)
+    ring = [(5.0 + 0.8 * math.cos(k * math.pi / 8), 3.0 + 0.8 * math.sin(k * math.pi / 8)) for k in range(n)]
+    kw = dict(temporary=[ring]) if temporary else {}
+    got = plan_transit((2.0, 3.0, 0.0), (8.0, 3.0, 0.0), [OBLONG], [] if temporary else [ring], CFG, **kw)
+    assert min(Point(p.x, p.y).distance(Point(5.0, 3.0)) for p in got.poses) > 0.75

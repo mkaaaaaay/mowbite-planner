@@ -8,7 +8,7 @@ from shapely import wkb
 from shapely.geometry import Polygon
 from shapely.ops import clip_by_rect, unary_union
 
-from mowbite_planner.geometry import clean_polygon, inset, rings, subtract, union
+from mowbite_planner.geometry import clean_polygon, closed_polygon, inset, rings, subtract, union
 from mowbite_planner.mapfile import area_job
 from mowbite_planner.mathutil import normalize_angle
 
@@ -36,7 +36,7 @@ def body_space(outlines: List[Sequence[Sequence[float]]], away_from: List[Sequen
     band = None if hard else _driven(away_from, cfg.body_outline, turn_step)
     inner = []
     for w in away_from:
-        w = clean_polygon(w)
+        w = closed_polygon(w)
         rest = w if band is None else w.difference(band)
         inner.append(rest if rest.area >= DRAWN else w)
     # (through WKB like the planner's, which keeps it so)

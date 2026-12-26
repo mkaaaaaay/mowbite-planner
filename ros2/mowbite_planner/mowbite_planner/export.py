@@ -46,7 +46,7 @@ def plan_pieces(plan: CoveragePlan, max_poses: int = MAX_PATH_POSES) -> List[Tup
     one ended on. Every piece has at least 3 poses, which OpenMower's FTC controller needs; a shorter
     section is left out (it's a hop of a few cm). So max_poses below 3 counts as 3, and with 3 a run of an
     odd number of steps gets one piece of 4 poses. Backing up out of a dead end (back_out) goes with what it
-    backs out of."""
+    backs out of, the way on from an end to where the body turns (ends.away_ends) with what ended there."""
     following = False
     outline = []
     section = None
@@ -58,7 +58,7 @@ def plan_pieces(plan: CoveragePlan, max_poses: int = MAX_PATH_POSES) -> List[Tup
         outline.append(following)
     outline.reverse()
     for k, seg in enumerate(plan.segments):
-        if k and seg.maneuver == 'back_out' and plan.segments[k - 1].section == seg.section:
+        if k and seg.maneuver in ('back_out', 'away') and plan.segments[k - 1].section == seg.section:
             outline[k] = outline[k - 1]
     runs: List[list] = []
     for seg, is_outline in zip(plan.segments, outline):

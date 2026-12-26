@@ -2718,9 +2718,10 @@ def test_body_fit_ends_before(monkeypatch, lead):
     (unchecked, a warning). mop_up off: a move of its after the loop would end the path."""
     cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.0, perimeter_order='last', mop_up=False))
     lawn, dock = rect(0, 0, 10, 6), (5, -0.3, 0.0)
-    # (nor the loops' repairs, loopfit.fit_rings: the loops as planned)
+    # (nor the loops' repairs, loopfit.fit_rings: the loops as planned; nor the way on from where they end)
     monkeypatch.setattr(_Route, 'loops_in', lambda self, places: {})
     monkeypatch.setattr(_Route, 'loops_on', lambda self, ends: {})
+    monkeypatch.setattr('mowbite_planner.planner.away_ends', lambda plan: plan)
     planned = plan_coverage(lawn, [], dataclasses.replace(cfg, body_fit=False), start=dock, end=dock[:2])
     end, last = planned.poses[-1], set(planned.poses[-2:])
 
@@ -2835,6 +2836,77 @@ def test_dead_end_stuck_ends_the_plan(monkeypatch):
     assert got['stuck'] and got['unmowed_m2'] > 0
     assert check_plan(plan)['body_out'] == []
     assert any('the rest of the plan left out' in w for w in plan.warnings)
+
+
+@pytest.mark.parametrize('more', [{}, {'fill_pattern': 'concentric'}, {'perimeter_passes': 1}], ids=str)
+@pytest.mark.parametrize('drawn', [False, True])
+def test_end_with_room_to_turn(more, drawn):
+    """Loops last with hard edges: the path would end right by the wall, mower_logic turning on the spot towards the
+    dock from there: it goes on to where the body turns whatever way (Vollpruefung 4, pl01 F1), the loop mowed
+    whole. The innermost concentric one ends elsewhere with another GEOS, the nose in a corner with the mower's: no way
+    on from there, so a little earlier."""
+    cfg = PlannerConfig(**dict(MOWER, **NX60I, perimeter_order='last', back_out=False, **more),
+                        edges='recorded' if drawn else 'hard')
+    lawn = rect(0, 0, 6, 4)
+    plan = plan_coverage(lawn, [], cfg, end=(-1, -1), bodies=((lawn, config.DRAWN_HARD),) if drawn else ())
+    check_invariants(plan, cfg)
+    last = plan.poses[-1]
+    assert plan_footprint(plan).fits_turn(last.x, last.y, last.yaw, last.yaw + math.pi)
+    got = plan.stats['away_ends']
+    assert len(got['places']) == 1 and not got['stuck']
+    assert not got['ended'] or 'fill_pattern' in more and got['ended'][0][2] < 1.5 and got['unmowed_m2'] < 0.2
+    assert plan.segments[-1].maneuver == 'away' and plan.segments[-1].kind == TRANSIT
+    pieces = plan_pieces(plan)
+    assert pieces[-1][2] == len(plan.poses) - 1 and pieces[-1][0]  # (no path of its own)
+
+
+def test_end_without_room_to_turn(monkeypatch):
+    """No way on to where the body turns: the path ends earlier where it does, said with what's left unmowed."""
+    from mowbite_planner import ends as ends_module
+    monkeypatch.setattr(ends_module, '_away', lambda *a, **k: None)
+    cfg = PlannerConfig(**dict(MOWER, **NX60I, perimeter_order='last', back_out=False), edges='hard')
+    plan = plan_coverage(rect(0, 0, 6, 4), [], cfg, end=(-1, -1))
+    check_invariants(plan, cfg)
+    last, got = plan.poses[-1], plan.stats['away_ends']
+    assert got['ended'] and not got['places'] and got['unmowed_m2'] > 0
+    assert plan_footprint(plan).fits_turn(last.x, last.y, last.yaw, last.yaw + math.pi)
+    assert any('ended earlier' in w for w in plan.warnings)
+
+
+def laps(cx, cy, rx, ry, rounds, off=0.04, n=40):
+    """A ring recorded driving round an oval so often, off m further out every round."""
+    out = []
+    for k in range(int(rounds * n)):
+        a, more = 2.0 * math.pi * k / n, off * k / n
+        out.append((cx + (rx + more) * math.cos(a), cy + (ry + more) * math.sin(a)))
+    return out
+
+
+@pytest.mark.parametrize('rounds', [1.0, 1.5, 2.0, 2.5, 3.0])
+@pytest.mark.parametrize('kind', ['obstacle', 'keep_out', 'hard'])
+def test_obstacle_gone_round_twice(rounds, kind):
+    """An obstacle or area to keep out of recorded driving round it more than once: everything inside its line kept out
+    of, with a warning of its own (Vollpruefung 4, pl01 F2)."""
+    bed = laps(3, 2.5, 0.7, 0.7, rounds)
+    cfg = PlannerConfig(**dict(MOWER, **NX60I, perimeter_passes=1, mop_up=False), edges='hard' if kind == 'hard' else 'recorded')
+    plan = plan_coverage(rect(0, 0, 6, 5), [] if kind == 'keep_out' else [bed], cfg,
+                         keep_out=[bed] if kind == 'keep_out' else ())
+    check_invariants(plan, cfg)
+    inside = Point(3, 2.5).buffer(0.65)
+    assert not any(inside.contains(Point(p.x, p.y)) for p in plan.poses)
+    assert bool([w for w in plan.warnings if 'crosses itself' in w]) == (rounds > 1)
+
+
+def test_closed_polygon():
+    """Everything a line goes round, also twice; as clean_polygon has it, to the bit, where nothing is."""
+    from mowbite_planner.geometry import clean_polygon, closed_polygon
+    once = clean_polygon(laps(0, 0, 1, 1, 1.0)).area
+    for rounds in (1.25, 1.5, 2.0, 3.0):
+        assert once <= closed_polygon(laps(0, 0, 1, 1, rounds)).area < once + 0.8
+    assert clean_polygon(laps(0, 0, 1, 1, 2.0)).area < 0.2 * once
+    for ring in ([(0, 0), (2, 0), (2, 2), (0, 2)], [(0, 0), (2, 2), (2, 0), (0, 2)], [(0, 0), (1, 1)],
+                 [(0, 0), (4, 0), (4, 4), (2, 4), (2, -1), (1, -1), (1, 4), (0, 4)]):
+        assert closed_polygon(ring).wkb == clean_polygon(ring).wkb
 
 
 def test_body_fit_tries_grow_with_the_area(monkeypatch):
@@ -3123,7 +3195,8 @@ def arc_steps(poses):
 def test_mop_up_strokes_alone(monkeypatch):
     """mop_up's moves are strokes alone (strokes._alone): on and off along their line or on an arc to where the mower
     turns any way, each also driven the other way along (_turned) and with legs turning on the spot (Move.others), the
-    one costing least taken. All of them one after the other from the path's end, nothing put in before it."""
+    one costing least taken. All of them one after the other from the path's end, nothing put in before it (after them
+    the way on to where the body turns at most, ends.away_ends)."""
     from mowbite_planner import complete
     built = []
     real = complete.moves_for
@@ -3136,7 +3209,8 @@ def test_mop_up_strokes_alone(monkeypatch):
     cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.5))
     plan = plan_coverage(GARDEN, [TREE, BED], cfg, start=(1, 1, 0.0), end=(1, 1))
     first = min(k for k, s in enumerate(plan.segments) if s.maneuver == 'mop_up')
-    assert first > 0 and all(s.maneuver == 'mop_up' for s in plan.segments[first:])
+    moves = plan.segments[first:-1] + [s for s in plan.segments[-1:] if s.maneuver != 'away']
+    assert first > 0 and all(s.maneuver == 'mop_up' for s in moves)
     assert plan.stats['mop_up']['at_end'] == plan.stats['mop_up']['passes'] > 0
     assert any(arc_steps(m.poses) for m in built)
     assert any(arc_steps(plan.poses[s.start:s.end + 1]) for s in plan.segments[first:] if s.kind != TRANSIT)

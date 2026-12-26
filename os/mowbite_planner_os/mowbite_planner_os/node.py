@@ -761,6 +761,7 @@ class OsNode(base.MowbitePlannerNode):
         drive_on = [(float(p.position.x), float(p.position.y),
                      quaternion_to_yaw(p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w))
                     for p in request.drive_on]
+        blade_off = [base.xy(poly) for poly in request.blade_off_areas] if request.blade_on else []
         bodies, margins = self.of_the_map(drivable, obstacles, cfg, said)
         warnings = said + base.float32_warnings([*drivable, *obstacles])
         for w in warnings:
@@ -772,6 +773,7 @@ class OsNode(base.MowbitePlannerNode):
                 transit = plan_transit(start, goal, drivable, obstacles, cfg, float(request.goal_straight_length),
                                        max_outside, margins=margins, temporary=temporary, passing=passing,
                                        turn_off=True, **({'drive_on': drive_on} if drive_on else {}),
+                                       **({'blade_off': blade_off} if blade_off else {}),
                                        **({'bodies': bodies} if bodies else {}))
         except Stopped:
             return no('SEARCH_LIMIT', base.with_warnings(

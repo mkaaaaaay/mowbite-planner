@@ -23,8 +23,8 @@ from shapely.prepared import prep
 
 from mowbite_planner.config import DRAWN_HARD, RECORDED_SLACK, XY, PlannerConfig, PlanningError
 from mowbite_planner.drive import Drive
-from mowbite_planner.footprint import SPIN, Footprint
-from mowbite_planner.geometry import QUAD_SEGS, clean_polygon, inset, joined, polygonal, polygons, union
+from mowbite_planner.footprint import BLADE_SLACK, SPIN, Blade, Footprint
+from mowbite_planner.geometry import QUAD_SEGS, clean_polygon, closed_polygon, inset, joined, polygonal, polygons, union
 from mowbite_planner.maneuvers import (closest_on_polyline, dubins, join, path_length, same_position, sample_arc,
                                        sample_straight)
 from mowbite_planner.mathutil import Pose2D, angle_diff, normalize_angle
@@ -47,6 +47,9 @@ MAX_OUTSIDE = 0.5
 # max_outside lets through unchecked against the areas' edges (as MowBite OS lets a way into the ring round its
 # docking station, kStationTolerance); from the start no deeper in than there
 SEEN_GOAL = 0.03
+# m the blade (blade_off) may go on over an area it's to keep off as deep as it's over it at the start or the goal
+# (START_DEPTH at most), from its disc there: the mower a bit off the loop along that area's line it mows
+BLADE_NEAR = 0.5
 # temporary_obstacles (seen by the robot, kept out of for a while: hard lines, no margin of their own, the robot's
 # clearance in them): this many at most, of this many points at most, each within this many m of its centre
 TEMPORARY_MAX, TEMPORARY_POINTS, TEMPORARY_REACH = 16, 64, 3.0
@@ -178,7 +181,7 @@ def temporary_polygons(temporary: Sequence[Sequence[Sequence[float]]]) -> List[P
         if not 3 <= len(t) <= TEMPORARY_POINTS:
             raise PlanningError(f'a temporary obstacle needs 3 to {TEMPORARY_POINTS} points, got {len(t)}',
                                 word='BAD_REQUEST')
-        poly = clean_polygon(t)
+        poly = closed_polygon(t)
         if poly.is_empty:
             raise PlanningError('a temporary obstacle has no area', word='BAD_REQUEST')
         c = poly.centroid
@@ -205,7 +208,7 @@ def passing_polygons(temporary: Sequence[Sequence[Sequence[float]]],
 
 def drawn_union(obstacles, bodies) -> Any:
     """The obstacles drawn (bodies), not driven round."""
-    return union([clean_polygon(o) for o in obstacles if drawn_ring(bodies, o)])
+    return union([closed_polygon(o) for o in obstacles if drawn_ring(bodies, o)])
 
 
 def _anywhere(a: Sequence[float], b: Sequence[float]) -> bool:
@@ -216,7 +219,7 @@ def _anywhere(a: Sequence[float], b: Sequence[float]) -> bool:
 def _deep_in(obstacles, bodies, deep: float = CENTRE_DEEP) -> List[Any]:
     """The obstacles driven round, each deep m inside its line (none of one that's nowhere deeper)."""
     return [p for o in obstacles if not drawn_ring(bodies, o)
-            for p in polygons(clean_polygon(o).buffer(-deep, QUAD_SEGS))]
+            for p in polygons(closed_polygon(o).buffer(-deep, QUAD_SEGS))]
 
 
 def _drawn(obstacles, bodies, cfg: PlannerConfig, kept: Dict[Any, Any]) -> Tuple[Any, List[Any], List[Any]]:
@@ -226,7 +229,7 @@ def _drawn(obstacles, bodies, cfg: PlannerConfig, kept: Dict[Any, Any]) -> Tuple
     if 'drawn' not in kept:
         drawn, side = drawn_union(obstacles, bodies), max((abs(y) for _, y in cfg.body_outline), default=0.0)
         thin = [p.buffer(-1e-3, QUAD_SEGS) for o in obstacles if drawn_ring(bodies, o)
-                for p in polygons(_narrow(clean_polygon(o), side))] if side else []
+                for p in polygons(_narrow(closed_polygon(o), side))] if side else []
         parts = [p.buffer(DRAWN_TOUCH, QUAD_SEGS) for p in polygons(drawn)]
         thin += [p for i, a in enumerate(parts) for b in parts[i + 1:] if a.intersects(b)
                  for p in polygons(a.intersection(b))]
@@ -252,12 +255,14 @@ def off_drawn(at: Sequence[float], drawn: Tuple[Any, List[Any], List[Any]]):
 
 def centre_space(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Sequence[Sequence[Sequence[float]]],
                  cfg: PlannerConfig, bodies=(), margins: Sequence[Optional[float]] = (),
-                 temporary: Sequence[Sequence[Sequence[float]]] = ()) -> Tuple[Any, Optional[Footprint]]:
+                 temporary: Sequence[Sequence[Sequence[float]]] = (),
+                 blade: Optional[Blade] = None) -> Tuple[Any, Optional[Footprint]]:
     """Where the mower's centre may go on a transit (cfg as plan_transit takes it): with the body set where it fits
     sideways driving straight, not in an obstacle drawn, CENTRE_DEEP into one driven round at most (and its Footprint
     there, see plan_transit), without it half the mower_width off the obstacles (and None). margins: each obstacle's
     own (None: obstacle_margin); temporary: temporary obstacles, hard lines with no margin (taken off the map's body
-    space as it's kept). Raises PlanningError where that's nowhere."""
+    space as it's kept). blade: kept off its areas (blade_kept), checked with the body. Raises PlanningError where
+    that's nowhere."""
     areas = joined([clean_polygon(d) for d in drivable])
     if areas.is_empty:
         raise PlanningError('no drivable areas', word='BAD_REQUEST')
@@ -268,6 +273,8 @@ def centre_space(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Seque
         if temporary:
             body_space = polygonal(body_space.difference(union(temporary_polygons(temporary))))
             footprint = Footprint(body_space, footprint.corners, footprint.spin_margin)
+        if blade is not None:
+            footprint = Footprint(body_space, footprint.corners, footprint.spin_margin, blade=blade)
         space = polygonal(inset(body_space, footprint.half).intersection(areas))
         # (never in an obstacle drawn, also where the body may reach into it, the nose at a corner inwards; nor through
         # where two of them only touch; into one driven round CENTRE_DEEP at most)
@@ -275,9 +282,11 @@ def centre_space(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Seque
         if space.intersection(off).area > 1e-9:
             space = polygonal(space.difference(off))
     else:
-        blocked = union([clean_polygon(o) for o in obstacles] + temporary_polygons(temporary))
+        blocked = union([closed_polygon(o) for o in obstacles] + temporary_polygons(temporary))
         keep = max(cfg.centre_offset, 0.5 * cfg.mower_width)
         space = polygonal(areas.difference(blocked.buffer(keep, QUAD_SEGS))) if not blocked.is_empty else areas
+    if blade is not None:  # (driving along them: a loop along their line stays in)
+        space = polygonal(space.difference(blade.away.buffer(blade.half + abs(blade.left) - TIGHT, QUAD_SEGS)))
     if space.is_empty:
         raise PlanningError('the body fits nowhere in the drivable areas')
     return space, footprint
@@ -285,17 +294,19 @@ def centre_space(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Seque
 
 def _room(drivable: Sequence[Sequence[Sequence[float]]], obstacles: Sequence[Sequence[Sequence[float]]],
           cfg: PlannerConfig, bodies=(), margins: Sequence[Optional[float]] = (),
-          temporary: Sequence[Sequence[Sequence[float]]] = ()) -> Tuple[Any, Optional[Footprint], Dict[Any, Any]]:
+          temporary: Sequence[Sequence[Sequence[float]]] = (),
+          blade: Optional[Blade] = None) -> Tuple[Any, Optional[Footprint], Dict[Any, Any]]:
     """centre_space() and the planners made in that space so far ({what it's made with: one}, their graphs as far as
     they got, the ways they kept forgotten; and the recording room under 'recorded' once worked out), the last
     request's where this one's areas, obstacles and settings are the same (_ROOM)."""
     key = ([[(float(p[0]), float(p[1])) for p in ring] for ring in drivable],
            [[(float(p[0]), float(p[1])) for p in ring] for ring in obstacles], cfg,
            tuple(None if m is None else float(m) for m in margins)) + ((tuple(bodies),) if bodies else ()) + \
-        ((('temporary', tuple(tuple((float(p[0]), float(p[1])) for p in t) for t in temporary)),) if temporary else ())
+        ((('temporary', tuple(tuple((float(p[0]), float(p[1])) for p in t) for t in temporary)),) if temporary else ()) + \
+        ((('blade', blade.key),) if blade is not None else ())
     last = getattr(_ROOM, 'last', None)
     if last is None or last[0] != key:
-        space, footprint = centre_space(drivable, obstacles, cfg, bodies, margins, temporary)
+        space, footprint = centre_space(drivable, obstacles, cfg, bodies, margins, temporary, blade)
         last = _ROOM.last = ((key[0], key[1], dataclasses.replace(cfg)) + key[3:], space, footprint, {})
     for tp in last[3].values():
         if isinstance(tp, TransitPlanner):
@@ -320,7 +331,7 @@ def _recorded_rooms(drivable, obstacles, cfg: PlannerConfig, bodies, temporary,
     obstacles, without), the obstacles and temporary ones, the obstacles but the temporary ones."""
     if 'recorded' not in kept:
         seen = temporary_polygons(temporary)
-        mapped = union([clean_polygon(o) for o in obstacles])
+        mapped = union([closed_polygon(o) for o in obstacles])
         kept['recorded'] = (
             recording_room(drivable, obstacles, cfg, bodies, temporary),
             recording_room(drivable, [], cfg, bodies),
@@ -360,6 +371,63 @@ def _seen_depth(seen: Any, body: Polygon) -> float:
     return lo
 
 
+def _barred(obstacles, cfg: PlannerConfig, bodies, kept: Dict[Any, Any]) -> Any:
+    """Once for a map (kept: _room's): where the body may not be for the real edges of the obstacles drawn, no margins
+    (one drawn as the centre track: but where the body goes along its line, its narrow parts whole). None recorded and
+    no area's edge, hard ones neither: a goal by the dock may lie past it, and one hard area makes edges hard for the
+    whole way (node.strictest)."""
+    if 'barred' not in kept:
+        drawn = [o for o in obstacles if drawn_ring(bodies, o) and not closed_polygon(o).is_empty]
+        kept['barred'] = Polygon()
+        if drawn:
+            x0, y0, x1, y1 = union([closed_polygon(o) for o in drawn]).bounds
+            around = [(x0 - 5.0, y0 - 5.0), (x1 + 5.0, y0 - 5.0), (x1 + 5.0, y1 + 5.0), (x0 - 5.0, y1 + 5.0)]
+            space = _body_space([around], drawn, [0.0] * len(drawn), dataclasses.replace(cfg, edge_margin=0.0),
+                                bodies=bodies)[0]
+            kept['barred'] = polygonal(Polygon(around).difference(space))
+    return kept['barred']
+
+
+def _barred_depth(barred: Any, body: Polygon) -> float:
+    """m the body reaches into barred (_barred) or, where that's thin (a wall), it into the body, at most."""
+    if barred.is_empty or not body.intersects(barred):
+        return 0.0
+    return max(_seen_depth(barred, body), _seen_depth(body, polygonal(barred.intersection(body.envelope))))
+
+
+def blade_kept(blade_off: Sequence[Sequence[Sequence[float]]], drivable, start: Sequence[float], goal: Sequence[float],
+               cfg: PlannerConfig) -> Optional[Blade]:
+    """The blade as it's kept off blade_off (plan_transit's), None where there's nothing: off all of them but where the
+    drivable areas are. Where it's over one at the start or the goal already, START_DEPTH at most (else PlanningError),
+    it may stay that deep BLADE_NEAR round there."""
+    lawn = joined([clean_polygon(d) for d in drivable])
+    away = polygonal(union([closed_polygon(r) for r in blade_off]).difference(lawn))
+    whole = Blade.of(away, cfg)
+    if whole is None:
+        return None
+    for what, at in (('start', start), ('goal', goal)):
+        if len(at) < 3 or at[2] is None:
+            continue
+        deep, there = whole.depth(float(at[0]), float(at[1]), float(at[2]))
+        if there is None:
+            continue
+        if deep > START_DEPTH:
+            raise PlanningError(f'the blade reaches {deep:.2f} m over an area it keeps off at the {what} already')
+        away = polygonal(away.difference(whole.away.boundary.buffer(deep + BLADE_SLACK + 1e-3, QUAD_SEGS).intersection(
+            Point(there).buffer(whole.half + BLADE_NEAR, QUAD_SEGS))))
+    return Blade.of(away, cfg)
+
+
+def _blade_out(blade: Blade, start: Sequence[float], poses: Sequence[Pose2D]) -> Optional[Pose2D]:
+    """The first of poses (a way from start) the blade is over its areas at, turning on the spot there too."""
+    last = normalize_angle(float(start[2]))
+    for p, off in zip(poses, blade.off([(p.x, p.y, p.yaw) for p in poses])):
+        if not off or angle_diff(p.yaw, last) > SPIN and not blade.off_turning(p.x, p.y, last, p.yaw):
+            return p
+        last = p.yaw
+    return None
+
+
 def _backwards(poses: Sequence[Pose2D], last: float) -> List[Pose2D]:
     """poses the other way round, each facing the way it's left (the next one; on the spot: its own turned round),
     the last one last (its heading where they began)."""
@@ -384,6 +452,8 @@ def _sweeps(room: Footprint, x: float, y: float, yaw0: float, yaw1: float) -> bo
     """Whether all the body turns over on the spot from yaw0 to yaw1, the shorter way, is in room (Footprint.fits_turn
     without a spin_margin only looks at poses, a thin obstacle fits between two); both ways round within OUT_STEP of a
     half turn (the mower may take either)."""
+    if room.blade is not None and not room.blade.off_turning(x, y, yaw0, yaw1):
+        return False
     turn = normalize_angle(yaw1 - yaw0)
     for t in [turn] + [turn - math.copysign(2.0 * math.pi, turn)] * (abs(turn) > math.pi - OUT_STEP + 1e-9):
         n = max(1, int(math.ceil(abs(t) / SWEEP_STEP)))
@@ -425,7 +495,7 @@ def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Se
         inside = union([g for g in polygons(inside) if g.intersects(body)])  # (the ones it's in, no others)
         space = _into(space, inside, into)
     turning = into <= START_INTO
-    loose = Footprint(space, fits.corners)
+    loose = Footprint(space, fits.corners, blade=fits.blade)
     if not loose.fits_pose(at.x, at.y, at.yaw):
         into = _depth(loose.space, body)  # (0 where the obstacle is narrower than the body there: no number then)
         much = f'{into:.2f} m ' if into >= 0.01 else ''
@@ -434,7 +504,7 @@ def leave_edge(at: Pose2D, room: Any, fits: Footprint, clear, rings: Sequence[Se
     over = None if off is None else loose_room(edges, room, off, deep + SWEEP_OUT)
     if into > 0:
         over = _into(loose.space if over is None else over, inside, into + SWEEP_OUT)
-    swept = loose if over is None else Footprint(over, fits.corners)
+    swept = loose if over is None else Footprint(over, fits.corners, blade=fits.blade)
 
     def turned(x: float, y: float, yaw0: float, yaw1: float) -> bool:
         return loose.fits_turn(x, y, yaw0, yaw1) and _sweeps(swept, x, y, yaw0, yaw1)
@@ -563,7 +633,7 @@ def _away_room(start: Sequence[float], drivable, obstacles, cfg: PlannerConfig, 
         areas = joined([clean_polygon(d) for d in rings])
         kept['away'] = (
             recorded_space(rings, [], [], cfg, bodies), recorded_space(rings, list(obstacles), margin_of, cfg, bodies),
-            union([clean_polygon(o).buffer(max(0.0, m), QUAD_SEGS) for o, m in zip(obstacles, margin_of)]),
+            union([closed_polygon(o).buffer(max(0.0, m), QUAD_SEGS) for o, m in zip(obstacles, margin_of)]),
             areas,
             union([clean_polygon(d).boundary.buffer(1.0, QUAD_SEGS) for d in rings
                    if cfg.edges == 'hard' or drawn_ring(bodies, d)]).difference(areas))
@@ -580,7 +650,7 @@ def _away_room(start: Sequence[float], drivable, obstacles, cfg: PlannerConfig, 
     there = _sticks_out(areas, body)
     most = max(ON_OUT, there + 2e-3) if on else there + AWAY_OUT - 2e-3  # (a buffer's arcs are within a mm)
     by = Footprint(polygonal(room.difference(union([seen, hard])).intersection(areas.buffer(most, QUAD_SEGS))),
-                   fits.corners)
+                   fits.corners, blade=fits.blade)
     return by if by.fits_pose(x, y, yaw) else None
 
 
@@ -612,33 +682,33 @@ def _turns_off(start: Sequence[float], room: Footprint, fits: Footprint, space: 
 def _leaving(start: Sequence[float], goal: Sequence[float], drivable: Sequence[Sequence[Sequence[float]]],
              obstacles: Sequence[Sequence[Sequence[float]]], config: Optional[PlannerConfig], goal_straight: float,
              max_outside: float, bodies, margins: Sequence[Optional[float]],
-             temporary: Sequence[Sequence[Sequence[float]]], turn_off: bool) -> Transit:
+             temporary: Sequence[Sequence[Sequence[float]]], turn_off: bool, blade: Optional[Blade] = None) -> Transit:
     """_plan_transit, and with turn_off, where no way leaves the start (_NoWayOff, by a corner of the recorded loop):
     first turned away on the spot (_turns_off in _away_room), then on from there as ever, said. The first error where
     that has no way either, or where the time for it is up (Stopped)."""
     def way(at) -> Transit:
         return _plan_transit(at, goal, drivable, obstacles, config, goal_straight, max_outside, bodies, margins,
-                             temporary)
+                             temporary, blade)
     try:
         return way(start)
     except _NoWayOff as e:
         if not turn_off:
             raise
         first = e
-    got = _off_start(start, drivable, obstacles, config, max_outside, bodies, margins, temporary, (), way)
+    got = _off_start(start, drivable, obstacles, config, max_outside, bodies, margins, temporary, (), way, blade)
     if got is None:
         raise first
     return got
 
 
 def _off_start(start: Sequence[float], drivable, obstacles, config: Optional[PlannerConfig], max_outside: float, bodies,
-               margins, temporary, passing, way) -> Optional[Transit]:
+               margins, temporary, passing, way, blade: Optional[Blade] = None) -> Optional[Transit]:
     """The way turned away first on the spot (_turns_off in _away_room), then on from there as ever (way(from)), said;
     None where there's none or the time for it is up (Stopped). passing: the body out of these and spin_margin off them
     till it's out of the temporary obstacles (as _turned_away has it), instead of out of those all along."""
     try:
         cfg = _turning(config or PlannerConfig())
-        space, fits, kept = _room(drivable, obstacles, cfg, bodies, margins, temporary)
+        space, fits, kept = _room(drivable, obstacles, cfg, bodies, margins, temporary, blade)
         room = None if fits is None else _away_room(start, drivable, obstacles, cfg, fits, bodies, margins,
                                                     passing or temporary, kept, cfg.spin_margin if passing else 0.0)
         if room is None:
@@ -755,19 +825,19 @@ def _ways_on(start: Pose2D, on: Sequence[Pose2D], room: Footprint, fits: Footpri
             # (a corner of the path, not checked when driven: no further out than turning away at a start either)
             there = _sticks_out(areas, room.body(q.x, q.y, poses[i - 1].yaw))
             by = Footprint(polygonal(room.space.intersection(areas.buffer(there + AWAY_OUT - 2e-3, QUAD_SEGS))),
-                           room.corners)
+                           room.corners, blade=room.blade)
             for off in _turns_off((q.x, q.y, poses[i - 1].yaw), by, fits, space, radius, far, step, centre):
                 yield join(poses[:i + 1], off), i, length
                 break
 
 
 def _driven_on(start: Sequence[float], drivable, obstacles, config: Optional[PlannerConfig], max_outside: float, bodies,
-               margins, temporary, on: Sequence[Pose2D], way) -> Optional[Transit]:
+               margins, temporary, on: Sequence[Pose2D], way, blade: Optional[Blade] = None) -> Optional[Transit]:
     """The way first along on (_ways_on) in _away_room's room to drive on in, then on from there as ever (way(from)),
     said (Transit.drive_on: m); None where there's none or the time for it is up (Stopped)."""
     try:
         cfg = _turning(config or PlannerConfig())
-        space, fits, kept = _room(drivable, obstacles, cfg, bodies, margins, temporary)
+        space, fits, kept = _room(drivable, obstacles, cfg, bodies, margins, temporary, blade)
         at = Pose2D(float(start[0]), float(start[1]), normalize_angle(float(start[2])))
         room = None if fits is None else _away_room(start, drivable, obstacles, cfg, fits, bodies, margins, temporary,
                                                     kept, on=True)
@@ -829,7 +899,7 @@ def _getting_off(start: Sequence[float], goal: Sequence[float], drivable: Sequen
                  obstacles: Sequence[Sequence[Sequence[float]]], config: Optional[PlannerConfig],
                  goal_straight: float, max_outside: float, bodies, margins: Sequence[Optional[float]],
                  temporary: Sequence[Sequence[Sequence[float]]], passing: Sequence[Sequence[Sequence[float]]],
-                 turn_off: bool) -> Transit:
+                 turn_off: bool, blade: Optional[Blade] = None) -> Transit:
     """_plan_transit (see there; with turn_off turned away first where no way leaves the start, see _leaving), and
     where no way leaves the start with the temporary obstacles, the body boxed in there by them (turning round on the
     spot either way sticks into one): passing, one for each of temporary, smaller (the robot's clearance driving past
@@ -837,29 +907,29 @@ def _getting_off(start: Sequence[float], goal: Sequence[float], drivable: Sequen
     then on from where it's out of the temporary obstacles, said."""
     if not passing:
         return _leaving(start, goal, drivable, obstacles, config, goal_straight, max_outside, bodies, margins,
-                        temporary, turn_off)
+                        temporary, turn_off, blade)
     passing_polygons(temporary, passing)
     try:
         return _leaving(start, goal, drivable, obstacles, config, goal_straight, max_outside, bodies, margins,
-                        temporary, turn_off)
+                        temporary, turn_off, blade)
     except PlanningError as e:
         if e.word not in ('', 'NO_WAY', 'START_OUTSIDE'):
             raise
         first = e
     cfg = _turning(config or PlannerConfig())
-    space, fits, kept = _room(drivable, obstacles, cfg, bodies, margins, temporary)
+    space, fits, kept = _room(drivable, obstacles, cfg, bodies, margins, temporary, blade)
     x, y, yaw = float(start[0]), float(start[1]), normalize_angle(float(start[2]))
     if fits is None or fits.fits_turn(x, y, yaw, yaw + 0.99 * math.pi) or \
             fits.fits_turn(x, y, yaw, yaw - 0.99 * math.pi):
         raise first
-    _, by = centre_space(drivable, obstacles, cfg, bodies, margins, passing)  # (once: the kept room stays)
+    _, by = centre_space(drivable, obstacles, cfg, bodies, margins, passing, blade)  # (once: the kept room stays)
     step = cfg.waypoint_spacing
     centre = off_drawn(start, _drawn(obstacles, bodies, cfg, kept))
     for out in _turned_away(start, by, fits, space, max_outside, step, centre):
         q = out[-1]
         try:
             rest = _plan_transit((q.x, q.y, q.yaw), goal, drivable, obstacles, config, goal_straight, max_outside,
-                                 bodies, margins, temporary)
+                                 bodies, margins, temporary, blade)
         except PlanningError as e:
             if e.word not in ('', 'NO_WAY', 'START_OUTSIDE'):
                 raise
@@ -876,7 +946,7 @@ def _getting_off(start: Sequence[float], goal: Sequence[float], drivable: Sequen
     if turn_off:  # (by an edge: no room for its margins there)
         got = _off_start(start, drivable, obstacles, config, max_outside, bodies, margins, temporary, passing,
                          lambda at: _plan_transit(at, goal, drivable, obstacles, config, goal_straight, max_outside,
-                                                  bodies, margins, temporary))
+                                                  bodies, margins, temporary, blade), blade)
         if got is not None:
             return got
     raise first
@@ -887,37 +957,67 @@ def plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Sequen
                  goal_straight: float = 0.0, max_outside: float = MAX_OUTSIDE, bodies=(),
                  margins: Sequence[Optional[float]] = (), temporary: Sequence[Sequence[Sequence[float]]] = (),
                  passing: Sequence[Sequence[Sequence[float]]] = (), turn_off: bool = False,
-                 drive_on: Sequence[Sequence[float]] = ()) -> Transit:
+                 drive_on: Sequence[Sequence[float]] = (),
+                 blade_off: Sequence[Sequence[Sequence[float]]] = ()) -> Transit:
     """_getting_off (see there), and where no way leaves the start (_NoWayOff), turned away there neither: driven on
     along drive_on first, the poses ((x, y, yaw)) the robot mows next (see _driven_on; only as far as it may: the
     planner knows of no bumper hit), the first error where that doesn't help. Where all of that gets nowhere and the
     start or the goal lies in the middle of a loop along an edge: eased off it or onto it (_eased; max_outside 0:
-    not)."""
+    not). blade_off (the blade on along the way, drivable the lawn it's for): areas the blade is kept off, navigation
+    areas, as in a plan (blade_kept), turning on the spot too; no way without it over one: PlanningError."""
     on = checked_on(drive_on)
     passing_polygons(temporary, passing)  # (checked before anything takes them)
+    if not blade_off:
+        return _transit(start, goal, drivable, obstacles, config, goal_straight, max_outside, bodies, margins,
+                        temporary, passing, turn_off, on, None)
+    cfg = config or PlannerConfig()
+    try:
+        _asked(start, goal, drivable, obstacles, cfg, goal_straight, max_outside)
+        for ring in blade_off:
+            _check_coordinates('an area the blade keeps off', ring)
+    except PlanningError as e:
+        e.word = 'BAD_REQUEST'
+        raise
+    blade = blade_kept(blade_off, drivable, start, goal, cfg)
+    try:
+        got = _transit(start, goal, drivable, obstacles, config, goal_straight, max_outside, bodies, margins,
+                       temporary, passing, turn_off, on, blade)
+    except PlanningError as e:
+        raise PlanningError(f'{e} (the blade on, kept off {len(blade_off)} areas)', word=e.word) from None
+    # (whatever way it was found: never over one)
+    out = None if blade is None else _blade_out(blade, start, got.poses)
+    if out is not None:
+        raise PlanningError(f'the blade reaches over an area it keeps off on the way at ({out.x:.2f}, {out.y:.2f})')
+    return got
+
+
+def _transit(start, goal, drivable, obstacles, config: Optional[PlannerConfig], goal_straight: float,
+             max_outside: float, bodies, margins, temporary, passing, turn_off: bool, on: Sequence[Pose2D],
+             blade: Optional[Blade]) -> Transit:
+    """plan_transit with its drive_on checked (on) and the blade kept off blade's areas."""
     given = (drivable, obstacles, config, goal_straight, max_outside, bodies, margins, temporary)
 
     def way(at: Sequence[float], to: Sequence[float]) -> Transit:
         if at is not start:  # (eased off the start)
-            return _plan_transit(at, to, *given)
+            return _plan_transit(at, to, *given, blade)
         try:
-            return _getting_off(at, to, *given, passing, turn_off)
+            return _getting_off(at, to, *given, passing, turn_off, blade)
         except _NoWayOff as e:
             if not on:
                 raise
             first = e
         got = _driven_on(at, drivable, obstacles, config, max_outside, bodies, margins, temporary, on,
-                         lambda a: _plan_transit(a, to, *given))
+                         lambda a: _plan_transit(a, to, *given, blade), blade)
         if got is None:
             raise first
         return got
     if not max_outside > 0:  # (nowhere closer to an edge than the margins)
         return way(start, goal)
-    return _eased(start, goal, drivable, obstacles, config, goal_straight, bodies, margins, temporary, way)
+    return _eased(start, goal, drivable, obstacles, config, goal_straight, bodies, margins, temporary, way, blade)
 
 
 def _eased(start: Sequence[float], goal: Sequence[float], drivable, obstacles, config: Optional[PlannerConfig],
-           goal_straight: float, bodies, margins, temporary, way) -> Transit:
+           goal_straight: float, bodies, margins, temporary, way, blade: Optional[Blade] = None) -> Transit:
     """way(start, goal), and where there's none: eased onto the loop along an edge the goal is on, off the one the start
     is on (easing.eased), the body where it was while the edges were recorded as on the ways of leave_edge, from or to
     where it fits as ever, EASE_TRIES ways at most; said. The first error where that doesn't help either or the time for
@@ -929,7 +1029,7 @@ def _eased(start: Sequence[float], goal: Sequence[float], drivable, obstacles, c
             raise
         first = e
     cfg = _turning(config or PlannerConfig())
-    space, fits, kept = _room(drivable, obstacles, cfg, bodies, margins, temporary)
+    space, fits, kept = _room(drivable, obstacles, cfg, bodies, margins, temporary, blade)
     if fits is None:
         raise first
     left = [EASE_TRIES]
@@ -940,7 +1040,7 @@ def _eased(start: Sequence[float], goal: Sequence[float], drivable, obstacles, c
         deep = _depth(edges, fits.body(p.x, p.y, p.yaw))
         if deep > START_DEPTH:
             return []
-        loose, centre = Footprint(loose_room(edges, room, off, deep), fits.corners), None
+        loose, centre = Footprint(loose_room(edges, room, off, deep), fits.corners, blade=fits.blade), None
         out: List[Tuple[float, int, List[Pose2D]]] = []
         for poses in eased(p, onto, drivable, obstacles, cfg.waypoint_spacing):
             check()  # (a planning stopped from outside ends here, progress.stoppable)
@@ -997,7 +1097,7 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
                   obstacles: Sequence[Sequence[Sequence[float]]] = (), config: Optional[PlannerConfig] = None,
                   goal_straight: float = 0.0, max_outside: float = MAX_OUTSIDE, bodies=(),
                   margins: Sequence[Optional[float]] = (),
-                  temporary: Sequence[Sequence[Sequence[float]]] = ()) -> Transit:
+                  temporary: Sequence[Sequence[Sequence[float]]] = (), blade: Optional[Blade] = None) -> Transit:
     """The drive from start (x, y, yaw) to goal ((x, y) or (x, y, yaw): arriving facing yaw) inside the drivable
     areas (mowing and navigation areas, [(x, y), ...] each) but the obstacles, all in one flat frame (map), the mower's
     centre (base_link). goal_straight: m straight on before the goal, facing its yaw (the dock). With the body set
@@ -1019,7 +1119,9 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
     code says (CODES). bodies: the body a ring was recorded with where it's another, or drawn (space._body_space).
     margins: each obstacle's own (None: obstacle_margin). temporary: temporary obstacles (seen by the robot, not in the
     map): hard lines whatever edges says, no margin of their own (the robot's clearance in them), the body checked
-    against them as against any edge; TEMPORARY_MAX at most (temporary_polygons)."""
+    against them as against any edge; TEMPORARY_MAX at most (temporary_polygons). To the goal the body goes no deeper
+    than SEEN_GOAL into an obstacle drawn either (_barred). blade: the blade on along the way, kept off its areas
+    (blade_kept), checked with the body."""
     cfg = config or PlannerConfig()
     try:
         heading = _asked(start, goal, drivable, obstacles, cfg, goal_straight, max_outside)
@@ -1029,7 +1131,7 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
         raise
     cfg = _turning(cfg)  # (as in plan_coverage)
     step = cfg.waypoint_spacing
-    space, footprint, planners = _room(drivable, obstacles, cfg, bodies, margins, temporary)
+    space, footprint, planners = _room(drivable, obstacles, cfg, bodies, margins, temporary, blade)
     drawn = _drawn(obstacles, bodies, cfg, planners) if footprint is not None else (Polygon(), [], [])
     warnings: List[str] = [] if footprint is not None else [cfg.no_body or '']
 
@@ -1061,6 +1163,16 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
                 return None
             if clear(q, yaw):
                 return k * step
+            if blade is not None and transit.is_free([q]) and footprint is not None and \
+                    footprint.plain.fits_pose(q[0], q[1], yaw):
+                return None  # (only the blade not off its areas: no stretch with the body unchecked for that)
+            if sign < 0 and footprint is not None:
+                deep = _barred_depth(_barred(obstacles, cfg, bodies, planners),
+                                     footprint.body(q[0], q[1], yaw))
+                if deep > SEEN_GOAL + 1e-3:
+                    seen_why.append(f'the body reaches {deep:.2f} m into an obstacle drawn '
+                                    f'{"there" if k == 0 else f"{k * step:.2f} m before it"}, unchecked otherwise')
+                    return None
             if seen is not None:
                 deep = _seen_depth(seen, footprint.body(q[0], q[1], yaw))
                 most = (deep if sign > 0 else SEEN_GOAL) if most is None else most
@@ -1089,7 +1201,8 @@ def _plan_transit(start: Sequence[float], goal: Sequence[float], drivable: Seque
                 f' (max_outside {max_outside} m)'
         room, edges, off, inside = recorded()
         fits = footprint if not goal else \
-            Footprint(footprint.space, tuple((-x, -y) for x, y in footprint.corners), footprint.spin_margin)
+            Footprint(footprint.space, tuple((-x, -y) for x, y in footprint.corners), footprint.spin_margin,
+                      blade=blade and Blade(blade.away, blade.half, -blade.ahead, -blade.left))
         if goal:
             at = Pose2D(at.x, at.y, normalize_angle(at.yaw + math.pi))
 

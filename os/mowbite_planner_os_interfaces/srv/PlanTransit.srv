@@ -40,8 +40,17 @@ geometry_msgs/Polygon[] temporary_passing
 # obstacles as any way does and out of the temporary ones (not only of the ones to drive past), none where it isn't at
 # the start. More than 1000, or one that isn't a number: BAD_REQUEST
 geometry_msgs/Pose[] drive_on
+# true: the blade runs along the way (round an object, to the next path of the same lawn). It's kept off
+# blade_off_areas then as in a coverage plan, turning on the spot too; NO_WAY where no way does (the robot drives one
+# with the blade off instead). drivable_areas is the lawn it mows then, what's not to be mowed in there is an obstacle
+bool blade_on false
+# the areas next to the lawn the blade must not reach over: the map's active navigation areas (what of them the drivable
+# areas cover doesn't count, the body may reach over them). Where the blade is over one at the start or the goal
+# already, 0.05 m at most, it may stay that deep within 0.5 m of there. Not looked at with blade_on false
+geometry_msgs/Polygon[] blade_off_areas
 # m, how far the start or the goal may lie outside of where the body fits (by the edge, the dock), the way from or to
-# there runs straight and unchecked. < 0: 0.5, more than 1.0: BAD_REQUEST
+# there runs straight and unchecked, but to the goal the body reaches 0.03 m into an obstacle drawn (not driven round)
+# at most, as into a temporary one: else GOAL_OUTSIDE. < 0: 0.5, more than 1.0: BAD_REQUEST
 float64 max_outside -1.0
 # Overrides for this request, any of the node's parameters by its name (e.g. turn_radius, turn_on_spot, robot_width).
 # Left out, the node's parameters apply.

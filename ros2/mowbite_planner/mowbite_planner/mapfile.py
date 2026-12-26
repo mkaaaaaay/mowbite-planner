@@ -12,7 +12,7 @@ from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tup
 
 from shapely.geometry import Polygon
 
-from .geometry import QUAD_SEGS, clean_polygon, shapeless
+from .geometry import QUAD_SEGS, clean_polygon, closed_polygon, shapeless
 from .config import DRAWN_CENTRE, DRAWN_HARD, DRAWN_LOOP, LARGER, MAX_BLADE_OFFSET, PlannerConfig, PlanningError
 
 XY = Tuple[float, float]
@@ -430,11 +430,11 @@ def area_job(data: Mapping[str, Any], which: Union[str, int],
             continue
         # (one that covers this whole area doesn't count, like one to mow around: it's the area set otherwise)
         if p.get('active') is False:
-            if kind in ('mow', 'nav') and not clean_polygon(pts).buffer(1e-6).contains(shape):
+            if kind in ('mow', 'nav') and not closed_polygon(pts).buffer(1e-6).contains(shape):
                 keep_out.append(pts)
             continue
         if kind == 'mow' and p.get('mowable') is False and p.get('mow_around') is not True and \
-                not clean_polygon(pts).buffer(1e-6).contains(shape):
+                not closed_polygon(pts).buffer(1e-6).contains(shape):
             unmowed.append(pts)
         if kind == 'obstacle':
             obstacles.append(pts)
@@ -447,7 +447,7 @@ def area_job(data: Mapping[str, Any], which: Union[str, int],
                 nested.append(pts)
         elif kind == 'mow' and p.get('mow_around') is True:
             # one that covers this whole area doesn't count, the area is what's left of it
-            if not clean_polygon(pts).buffer(1e-6).contains(shape):
+            if not closed_polygon(pts).buffer(1e-6).contains(shape):
                 obstacles.append(pts)
                 mow_around.append(pts)
         elif kind in ('nav', 'mow'):
