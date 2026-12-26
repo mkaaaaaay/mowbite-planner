@@ -23,6 +23,11 @@ NEAR = 0.35
 ROUND = (0.0, 0.7, 1.0)
 OFF_LINE = 0.05
 ALONG = math.radians(20.0)
+# the blade kept off the edge (ahead of the mower's centre), onto a loop: the share of a way's length it's on its line
+# for at the end, the centre drawn in behind it (the first that does), and m past that line at most (a mm or two are
+# allowed anyway)
+BLADE_ON = (0.3, 0.4, 0.5, 0.6, 0.7)
+BLADE_PAST = 0.0015
 
 
 def _loop(at: Pose2D, areas: Sequence[Sequence[Sequence[float]]], obstacles: Sequence[Sequence[Sequence[float]]],
@@ -56,16 +61,37 @@ def _loop(at: Pose2D, areas: Sequence[Sequence[Sequence[float]]], obstacles: Seq
 
 
 def eased(at: Pose2D, onto: bool, areas: Sequence[Sequence[Sequence[float]]],
-          obstacles: Sequence[Sequence[Sequence[float]]], step: float) -> Iterator[List[Pose2D]]:
+          obstacles: Sequence[Sequence[Sequence[float]]], step: float, ahead: float = 0.0) -> Iterator[List[Pose2D]]:
     """The ways along the loop at is on, onto it there (onto: ending at at) or off it (starting there), `step` apart,
-    turning LEAD_TURN at most from one pose to the next; nothing's checked against the map."""
+    turning LEAD_TURN at most from one pose to the next; nothing's checked against the map. ahead: m the blade is ahead
+    of the centre, kept off the edge: onto the loop it's on its line first, the centre drawn in behind it (_drawn)."""
     for radius in ROUND:
         got = _loop(at, areas, obstacles, radius)
         if got is not None:
-            yield from _along(at, onto, *got, step)
+            yield from _along(at, onto, *got, step, ahead if onto else 0.0)
 
 
-def _along(at: Pose2D, onto: bool, line, s: float, sign: float, area: bool, step: float) -> Iterator[List[Pose2D]]:
+def _drawn(m: int, step: float, ahead: float, off: float) -> Optional[List[float]]:
+    """The centre's offsets onto a loop, m steps from its end to where it's off it, the blade ahead going there on
+    (3 - 2 u) u^2 and on its line for the last BLADE_ON of the way: the centre o follows as a trailer does, ahead * o' =
+    blade - o (driven straight there it swings out over the line, sqrt(R^2 + ahead^2) - R on an arc of R). It ends right
+    on the line, the blade past it by what's left of that; None where that's more than BLADE_PAST."""
+    fine = 10
+    for on in BLADE_ON:
+        o, back = off, [off]
+        for k in range(m * fine, 0, -1):
+            u = max(0.0, ((k - 0.5) / (m * fine) - on) / (1.0 - on))
+            o += (off * u * u * (3.0 - 2.0 * u) - o) * (1.0 - math.exp(-step / fine / ahead))
+            if (k - 1) % fine == 0:
+                back.append(o)
+        past = o / (1.0 - math.exp(-m * step / ahead))
+        if past <= BLADE_PAST:
+            return [q - past * (1.0 - math.exp(-k * step / ahead)) for k, q in zip(range(m, -1, -1), back)][::-1]
+    return None
+
+
+def _along(at: Pose2D, onto: bool, line, s: float, sign: float, area: bool, step: float,
+           ahead: float) -> Iterator[List[Pose2D]]:
     ccw = line.is_ccw
     sign = -sign if onto else sign  # (away from at)
     n = int(math.ceil(min(LENGTHS[-1], 0.9 * line.length) / step))
@@ -81,10 +107,13 @@ def _along(at: Pose2D, onto: bool, line, s: float, sign: float, area: bool, step
         if m > n:
             return
         for off in OFFS:
+            offsets = _drawn(m, step, ahead, off) if ahead > 0 else \
+                [off * (k / m) * (k / m) * (3.0 - 2.0 * (k / m)) for k in range(m + 1)]
+            if offsets is None:
+                continue
             pts = []
             for k in range(m + 1):
-                u = k / m
-                o = off * u * u * (3.0 - 2.0 * u)
+                o = offsets[k]
                 pts.append((base[k + 1][0] + dx + o * normals[k][0], base[k + 1][1] + dy + o * normals[k][1]))
             if onto:
                 pts.reverse()

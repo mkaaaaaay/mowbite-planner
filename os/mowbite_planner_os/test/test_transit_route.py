@@ -1589,6 +1589,34 @@ def test_blade_on_kept_off_the_navigation_areas(start, goal, x):
     assert math.hypot(got.poses[-1].x - goal[0], got.poses[-1].y - goal[1]) < 1e-6
 
 
+def test_blade_on_onto_the_loop_beside_a_path():
+    """Back onto the loop the blade cuts right along the path's line on, round an object on it: the blade on its line
+    first, the centre drawn in behind it (easing._drawn), never past it."""
+    cfg = dataclasses.replace(CFG, **BLADE)
+    side = 0.5 * cfg.mower_width
+    start, goal = (2.0, side, 0.0), (8.0, side, 0.0)
+    seen = [circle(4.3, side, 0.4)]
+    got = plan_transit(start, goal, [OBLONG], [], cfg, blade_off=[SIDE], temporary=seen, turn_off=True, max_outside=0.3)
+    assert reach_over(cfg, start, got.poses, [SIDE]) <= 0.004 and any('eased onto' in w for w in got.warnings)
+    assert math.hypot(got.poses[-1].x - goal[0], got.poses[-1].y - goal[1]) < 1e-6
+
+
+@pytest.mark.parametrize('ahead', [0.17, 0.23, 0.31])
+def test_eased_with_the_blade_on_its_line(ahead):
+    """easing.eased onto a loop with the blade ahead: the blade never past the loop's line, which it is on most
+    ways without."""
+    lawn, at = [(0.0, 0.0), (12.0, 0.0), (12.0, 8.0), (0.0, 8.0)], Pose2D(8.0, 0.14, 0.0)
+
+    def past(ways):
+        return [max(at.y - p.y - ahead * math.sin(p.yaw) for p in w) for w in ways]
+    ways = list(easing.eased(at, True, [lawn], [], 0.1, ahead))
+    assert len(ways) >= 20 and max(past(ways)) <= easing.BLADE_PAST + 1e-3
+    assert max(past(easing.eased(at, True, [lawn], [], 0.1))) > 0.005
+    for w in ways:
+        assert w[-1] == at and all(angle_diff(a.yaw, b.yaw) <= easing.LEAD_TURN for a, b in zip(w, w[1:]))
+    assert list(easing.eased(at, False, [lawn], [], 0.1, ahead)) == list(easing.eased(at, False, [lawn], [], 0.1))
+
+
 def test_blade_on_no_way():
     """Only by reaching over the path: no way with the blade on (the robot goes with it off), one without."""
     cfg = dataclasses.replace(CFG, **BLADE)

@@ -1042,7 +1042,8 @@ def _eased(start: Sequence[float], goal: Sequence[float], drivable, obstacles, c
             return []
         loose, centre = Footprint(loose_room(edges, room, off, deep), fits.corners, blade=fits.blade), None
         out: List[Tuple[float, int, List[Pose2D]]] = []
-        for poses in eased(p, onto, drivable, obstacles, cfg.waypoint_spacing):
+        for poses in eased(p, onto, drivable, obstacles, cfg.waypoint_spacing,
+                           cfg.blade_ahead if fits.blade is not None else 0.0):
             check()  # (a planning stopped from outside ends here, progress.stoppable)
             q = poses[0 if onto else -1]
             if not (space.covers(Point(q.x, q.y)) and fits.fits_pose(q.x, q.y, q.yaw) and loose.all_fit(poses)):
