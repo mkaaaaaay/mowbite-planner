@@ -22,9 +22,10 @@ class Stopped(BaseException):
 
 @contextlib.contextmanager
 def stoppable(stop: Callable[[], bool]) -> Iterator[None]:
-    """The plannings of this thread end with Stopped at their next step (check) once stop() is true."""
+    """The plannings of this thread end with Stopped at their next step (check) once stop() is true, or the one's around
+    it."""
     before = getattr(_STOP, 'stop', None)
-    _STOP.stop = stop
+    _STOP.stop = stop if before is None else lambda: stop() or before()
     try:
         yield
     finally:

@@ -178,7 +178,7 @@ def install():
 rospy, node_module, Request, Polygon, Point32 = install()
 
 
-from mowbite_planner import calibread, core, mqtt_service, progress  # noqa: E402
+from mowbite_planner import calibread, core, deadline, mqtt_service, progress, report  # noqa: E402
 import calibsim  # noqa: E402
 from stubplan import Spy  # noqa: E402
 
@@ -3082,6 +3082,150 @@ def mower_event(**payload):
 
 def state(name):
     rospy.subscribers[node_module.STATE_TOPIC](node_module.HighLevelStatus(state_name=name))
+
+
+BODY = {'robot_width': 0.4, 'robot_front': 0.43, 'robot_rear': 0.14, 'blade_ahead': 0.17, 'mop_up': True}
+
+
+@pytest.fixture
+def slow(planner, monkeypatch):
+    """mower_logic mows (job j1), its plans take for ever: slow['whole'] the whole ones (mop_up on), slow['simple'] the
+    simpler ones, till they're stopped; slow['hangs']: not even then, till it's set. slow['planned']: mop_up of each one
+    planned to its end."""
+    how = {'whole': True, 'simple': False, 'hangs': None, 'planned': []}
+    real = node_module.core.plan_coverage
+
+    def plan(boundary, obstacles, cfg, *args, **kw):
+        if how['hangs'] is not None:
+            how['hangs'].wait(20.0)
+        while how['whole' if cfg.mop_up else 'simple']:
+            node_module.stop_here()
+            time.sleep(0.01)
+        got = real(boundary, obstacles, cfg, *args, **kw)
+        how['planned'].append(cfg.mop_up)
+        return got
+    monkeypatch.setattr(node_module.core, 'plan_coverage', plan)
+    monkeypatch.setattr(deadline, 'SIMPLE_AFTER', 0.3)
+    monkeypatch.setattr(deadline, 'SIMPLE_WAIT', 20.0)
+    monkeypatch.setattr(node_module, 'LATE', 0.2)
+    monkeypatch.setattr(planner, 'plan_ahead', lambda count=None: None)
+    rpc('planner.settings.set', BODY)
+    send_map(the_map())
+    state('MOWING')
+    mower_event(type='STATE', state='MOWING', job_id='j1')
+    return how
+
+
+def skipped_events():
+    return [json.loads(m.payload) for topic, m in rospy.published
+            if topic == '/xbot_monitoring/mqtt_publish' and m.topic == 'events/json']
+
+
+def points(res):
+    return [[(p.pose.position.x, p.pose.position.y) for p in path.path.poses] for path in res.paths]
+
+
+@pytest.mark.real_planner
+def test_slow_plan_simpler_one(planner, slow, monkeypatch):
+    """No plan in SIMPLE_AFTER s: a simpler one, a way as good as any (the body in), the same again as the job is
+    resumed, over a restart of the node too, though the whole one would be there by then; the next job gets that."""
+    got = planner.handle(request())
+    check(got)
+    assert slow['planned'] == [False] and planner.simple == {'a'} and skipped_events() == []
+    assert any('a simpler one instead' in line for _, line in rospy.log)
+    kept = [plan for plan, *_ in planner.plans.values()]
+    assert [report.check_plan(p)['body_out'] for p in kept] == [[]]
+    assert 'a' not in planner.progress.took  # (not what the area's plan takes)
+    slow['whole'] = False
+    assert points(planner.handle(request())) == points(got) and slow['planned'] == [False]
+    again = node_module.MowbitePlannerRos1()
+    again.plan_ahead = lambda count=None: None
+    send_map(the_map())
+    state('MOWING')
+    mower_event(type='STATE', state='MOWING', job_id='j1')
+    assert again.simple == {'a'} and points(again.handle(request())) == points(got) and slow['planned'] == [False]
+    mower_event(type='JOB_COMPLETE', job_id='j1')
+    assert again.simple == set() and again.angle['finished'] == 1
+    monkeypatch.setattr(deadline, 'SIMPLE_AFTER', 60.0)
+    check(again.handle(request()))
+    assert slow['planned'] == [False, True]
+
+
+def test_no_plan_in_time(planner, slow, monkeypatch):
+    """Not a simpler one either: an answer without paths (that area is left out, a failed call would end the job), an
+    event said before it, and a job that got no plan isn't a finished mow; one that got another area's is."""
+    monkeypatch.setattr(deadline, 'SIMPLE_WAIT', 0.3)
+    slow['simple'] = True
+    t0 = time.monotonic()
+    assert planner.handle(request()).paths == [] and 0.6 <= time.monotonic() - t0 < 10.0
+    event, = skipped_events()
+    assert event.pop('id') and abs(event.pop('t') - time.time()) < 20.0 and 'no plan in' in event.pop('message')
+    assert event == {'type': 'AREA_SKIPPED', 'job_id': 'j1', 'area_id': 'a', 'area_name': 'Garden',
+                     'reason': 'PLAN_TIMEOUT', 'severity': 'warning'}
+    assert not planner.simple and not planner.pinned
+    mower_event(type='JOB_COMPLETE', job_id='j1')
+    assert planner.angle['finished'] == 0 and any('not a finished mow' in line for _, line in rospy.log)
+    mower_event(type='STATE', state='MOWING', job_id='j2')
+    slow['simple'] = False
+    check(planner.handle(request()))
+    slow['simple'] = True
+    planner.simple_area('a', False)
+    assert planner.handle(request(angle=0.3)).paths == [] and len(skipped_events()) == 2
+    mower_event(type='JOB_COMPLETE', job_id='j2')
+    assert planner.angle['finished'] == 1
+
+
+def test_called_home_no_plan_in_time(planner, slow, monkeypatch):
+    """Called home and not a simpler plan either: the event says so."""
+    monkeypatch.setattr(deadline, 'SIMPLE_AFTER', 60.0)
+    monkeypatch.setattr(deadline, 'SIMPLE_WAIT', 0.3)
+    slow['simple'] = True
+    threading.Timer(0.3, lambda: mower_event(type='DOCKING', reason='Rain detected')).start()
+    assert planner.handle(request()).paths == []
+    event, = skipped_events()
+    assert event['called_home'] is True and event['reason'] == 'PLAN_TIMEOUT' and 'called home' in event['message']
+
+
+def test_planning_that_hangs(planner, slow, monkeypatch):
+    """A planning that doesn't end as it's stopped: answered all the same, what it brings later isn't the job's."""
+    monkeypatch.setattr(deadline, 'SIMPLE_WAIT', 0.3)
+    slow.update(whole=False, hangs=threading.Event())
+    assert planner.handle(request()).paths == [] and len(skipped_events()) == 1
+    slow['hangs'].set()
+    planner.worker.run(node_module.MOWER, lambda: None)
+    assert not planner.pinned and not planner.simple and len(skipped_events()) == 1
+
+
+@pytest.mark.parametrize('how', ['app', 'event'])
+@pytest.mark.parametrize('goes', [True, False])
+def test_called_home_while_planning(planner, slow, monkeypatch, how, goes):
+    """Called home (the app's button, an empty battery) mower_logic gets the simpler plan at once: it doesn't begin it
+    and the area stays to mow, planned whole then. Where it mows on after all it's this job's plan."""
+    monkeypatch.setattr(deadline, 'SIMPLE_AFTER', 60.0)
+    calls = {'app': lambda: rospy.subscribers['/xbot/action'](types.SimpleNamespace(
+        data='mower_logic:mowing/abort_mowing')), 'event': lambda: mower_event(type='DOCKING', reason='Rain detected')}
+    calls[how]()  # (no plan waited for: nothing)
+    caller = threading.Timer(0.3, calls[how])
+    caller.start()
+    t0 = time.monotonic()
+    check(planner.handle(request()))
+    assert time.monotonic() - t0 < 30.0 and slow['planned'] == [False] and skipped_events() == []
+    if goes:
+        mower_event(type='STATE', state='DOCKING', job_id='j1')
+    assert planner.simple == (set() if goes else {'a'})
+    slow['whole'] = False
+    mower_event(type='STATE', state='MOWING', job_id='j1')
+    check(planner.handle(request()))
+    assert slow['planned'] == ([False, True] if goes else [False])
+
+
+def test_preview_has_no_time_limit(planner, slow):
+    """mowing.plan while mower_logic is idle: the whole plan, however long it takes."""
+    state('IDLE')
+    mower_event(type='STATE', state='IDLE', job_id='')
+    threading.Timer(1.0, lambda: slow.update(whole=False)).start()
+    check(planner.handle(request()))
+    assert slow['planned'] == [True] and planner.simple == set()
 
 
 def test_no_map_no_plan(planner):

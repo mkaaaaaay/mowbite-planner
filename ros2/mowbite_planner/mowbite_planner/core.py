@@ -58,7 +58,7 @@ import sys
 import threading
 import time
 import weakref
-from concurrent.futures import Future
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 
 from shapely.geometry import Point as Spot
 
@@ -66,6 +66,7 @@ import mowbite_planner
 from . import backing, strip
 from . import config as limits
 from .config import IGNORED, NothingLeft, PlannerConfig, PlanningError
+from .deadline import simpler
 from .footprint import Footprint
 from .geometry import clean_polygon, polygons, union
 from .mapfile import _areas, _points, _props, area_settings, body_known, match_area, mow_areas, openmower_settings
@@ -197,6 +198,8 @@ PROGRESS_TOPIC = 'mowbite/planner/progress'
 PROGRESS_EVERY = 1.0
 PROGRESS_OF = 1000
 PROGRESS_SLOW = 60.0
+# s between two looks at whether whoever waits for a job waits no longer (Worker.submit's late)
+LATE_POLL = 0.5
 # the ROS 2 node's ~/plan_coverage: the switches a request sets in its overrides beyond the planner's settings, each
 # what it does (contract.json 'plan_coverage_overrides', the node's top)
 PLAN_COVERAGE_OVERRIDES = {
@@ -260,6 +263,10 @@ class Superseded(Exception):
     """A request still waiting in the worker, superseded by another with its slot (planner.plan)."""
 
 
+class Late(Exception):
+    """No answer in time (Worker.submit's late)."""
+
+
 class _Job:
     """A job waiting in the worker or running there: whoever waits for it, (their future, RPC request id, slot)."""
 
@@ -295,12 +302,13 @@ class Worker:
         """fn(*args) in the worker: its result, or its exception raised here (what: see submit)."""
         return self.submit(urgency, fn, *args, **what)[0]
 
-    def submit(self, urgency, fn, *args, job='plan', area_id=None, rid=None, same=None, slot=None):
+    def submit(self, urgency, fn, *args, job='plan', area_id=None, rid=None, same=None, slot=None, late=None):
         """fn(*args) in the worker: (its result, whether it joined a job waiting or running with the same same (not
         None; a running one only where the map and the settings didn't change since it began): that one's result),
         its exception raised here. job, area_id and rid (the RPC request's id): what waiting tells of it. slot: who
         waits with it for a job not begun yet gets Superseded instead, a job nobody waits for any more is dropped. A
-        job asked for more urgently than it waits is moved up."""
+        job asked for more urgently than it waits is moved up. late: asked now and then, Late once it's true (the job
+        dropped where it waits, whoever stops it where it runs)."""
         if threading.current_thread() is self.thread:
             return fn(*args), False
         future, gone = Future(), []
@@ -325,7 +333,21 @@ class Worker:
         for waiter in gone:
             waiter[0].set_exception(Superseded('superseded by a newer request'))
         self.changed()
-        return future.result(), found is not None
+        return self.waited(future, late), found is not None
+
+    def waited(self, future, late):
+        """The future's result, Late once late() is true (see submit)."""
+        while late is not None and not future.done():
+            try:
+                return future.result(LATE_POLL)
+            except FutureTimeout:
+                if not future.done() and late():
+                    with self.cond:
+                        for queued in self.jobs:
+                            queued.waiters = [w for w in queued.waiters if w[0] is not future]
+                        self.jobs = [queued for queued in self.jobs if queued.waiters]
+                    raise Late('no answer in time')
+        return future.result()
 
     def stale(self):
         """The map or the settings changed: a planning ahead that runs stops (it plans what was)."""
@@ -430,8 +452,8 @@ class PlanProgress:
                 return
             self.stage, self.part = stage, max(self.part, float(done) / max(1, of))
 
-    def end(self, error=None, stopped=False):
-        """It ended, error: why it failed; stopped: from outside (no error, its time not kept)."""
+    def end(self, error=None, stopped=False, timed=True):
+        """It ended, error: why it failed; stopped: from outside (no error, its time not kept, nor without timed)."""
         took = None
         with self.lock:
             shown, self.unshown = not self.unshown, False
@@ -440,8 +462,9 @@ class PlanProgress:
             if shown:
                 self.running, self.error, self.ended = False, error, time.time()
                 if error is None and not stopped:
-                    self.took.pop(self.area, None)
-                    self.took[self.area] = self.ended - self.started
+                    if timed:
+                        self.took.pop(self.area, None)
+                        self.took[self.area] = self.ended - self.started
                     for old in list(self.took)[:max(0, len(self.took) - TOOK_AREAS)]:
                         del self.took[old]
                     took = dict(self.took)
@@ -652,6 +675,8 @@ class PlannerCore:
         self.build = hashlib.sha1((self.code + json.dumps(stack(), sort_keys=True)).encode()).hexdigest()[:12]
         self.drop_old_plans()
         self.pinned = self.read_pinned() if self.plans_dir else set()
+        # the areas that got a simpler plan in this job (in_time): resuming it they get that one again
+        self.simple = self.read_pinned('simple') if self.plans_dir else set()
         self.ahead = None
         self.ahead_lock = threading.Lock()
         self.ahead_count = 0  # (the latest plan_ahead, one before it ends early)
@@ -1869,7 +1894,7 @@ class PlannerCore:
                                 while len(self.refused) > REFUSED:
                                     self.refused.popitem(last=False)
                         raise
-                    self.progress.end()
+                    self.progress.end(timed=not getattr(self.local, 'simple', False))
                     got += (self.write_plan(key, got),)
                 else:
                     self.used(key)
@@ -1923,10 +1948,45 @@ class PlannerCore:
 
     def unpin(self):
         with self.plans_lock:
-            if not self.pinned:
+            if not self.pinned and not self.simple:
                 return
-            self.pinned = set()
+            simple, self.pinned, self.simple = self.simple, set(), set()
         self.write_pinned([])
+        if simple:  # (what they'd have got, for the next job)
+            self.plan_ahead_later(changed=False)
+
+    def in_time(self, wait, area_id, cfg, plan):
+        """plan(cfg) for mower_logic, once wait (deadline.Deadline, None: no limit) says so plan(simpler(cfg)) instead,
+        that one at once where area_id got it in this job before (another plan would begin the area anew). Stopped
+        where there's none in time."""
+        if wait is None:
+            return plan(cfg)
+        if area_id not in self.simple:
+            try:
+                with stoppable(wait.simple):
+                    return plan(cfg)
+            except Stopped:
+                if not wait.simple():
+                    raise
+            self.logwarn('MowBite Planner: area %s: %s, a simpler one instead', area_id, 'no plan yet and the mower '
+                         'called home' if wait.home is not None else 'no plan in %.0f s' % (wait.clock() - wait.began))
+        self.local.simple = True
+        try:
+            with stoppable(wait.over):
+                got = plan(simpler(cfg))
+        finally:
+            self.local.simple = False
+        self.simple_area(area_id, True)
+        return got
+
+    def simple_area(self, area_id, on):
+        """area_id got a simpler plan in this job, or (on False) gets the whole one again."""
+        with self.plans_lock:
+            if (area_id in self.simple) == on:
+                return
+            self.simple = self.simple | {area_id} if on else self.simple - {area_id}
+            pinned = sorted(self.pinned)
+        self.write_pinned(pinned)
 
     def write_pinned(self, keys):
         if not self.plans_dir:
@@ -1935,17 +1995,17 @@ class PlannerCore:
             os.makedirs(self.plans_dir, exist_ok=True)
             path = os.path.join(self.plans_dir, PINNED_FILE)
             with open(path + '.tmp', 'w') as f:
-                json.dump({'keys': keys}, f)
+                json.dump({'keys': keys, 'simple': sorted(a for a in self.simple if a)}, f)
             os.replace(path + '.tmp', path)
         except OSError as e:
             self.logwarn('MowBite Planner: the job\'s plans not noted in %s: %s', self.plans_dir, e)
 
-    def read_pinned(self):
+    def read_pinned(self, name='keys'):
         try:
             with open(os.path.join(self.plans_dir, PINNED_FILE)) as f:
-                keys = json.load(f)['keys']
+                keys = json.load(f).get(name, [])
             return {k for k in keys if isinstance(k, str)}
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, AttributeError, TypeError):
             return set()
 
     def area_of(self, boundary):
