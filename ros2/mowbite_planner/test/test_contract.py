@@ -64,7 +64,7 @@ def test_in_the_package_and_in_share():
     assert not os.path.exists(os.path.join(HERE, '..', 'contract.json'))
     with open(os.path.join(HERE, '..', 'setup.py')) as f:
         setup = f.read()
-    assert "package_data={package_name: ['contract.json']}," in setup
+    assert "package_data={package_name: ['contract.json', 'planner.cpp']}," in setup
     assert "('share/' + package_name, ['package.xml', package_name + '/contract.json'])," in setup
     try:
         from ament_index_python.packages import PackageNotFoundError, get_package_share_directory

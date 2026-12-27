@@ -17,7 +17,7 @@ from typing import Optional, Sequence
 
 import numpy
 
-VERSION = 3
+VERSION = 3  # raised with every change of planner.cpp (what tells the code apart, remote.code_version, reads *.py only)
 HERE, NAME = os.path.dirname(os.path.abspath(__file__)), 'libmowbite_native.so'
 FILE = os.path.join(HERE, NAME)
 # (no fused multiply-adds, no sincos() for sin() and cos(): other bits than Python's)
