@@ -1,5 +1,6 @@
 """Where the blade mows along poses, and where a plan's body sticks out."""
 
+import functools
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -37,7 +38,7 @@ def blade(cfg: PlannerConfig, *runs: Sequence[Pose2D], whole: bool = False):
                p.y + ahead * math.sin(p.yaw) + off * math.cos(p.yaw)) for p in poses] for poses in runs]
     if whole:
         # (straight runs of poses one straight line each first, where the pieces are cut)
-        got = union(LineString(piece).buffer(half, 4) for line in lines
+        got = union(_swept(tuple(piece), half) for line in lines
                     for piece in _pieces(list(LineString(line).simplify(0.0).coords), SWEPT_PIECE, 2.0 * half))
     else:
         got = (LineString(lines[0]) if len(lines) == 1 else MultiLineString(lines)).buffer(half, 4) if lines else \
@@ -46,6 +47,12 @@ def blade(cfg: PlannerConfig, *runs: Sequence[Pose2D], whole: bool = False):
         _blades.clear()
     _blades[key] = got
     return got
+
+
+@functools.lru_cache(maxsize=BLADES_KEPT)
+def _swept(piece: Tuple[XY, ...], half: float):
+    """half round a line (kept: most of a path's pieces come again and again as it's completed)."""
+    return LineString(piece).buffer(half, 4)
 
 
 def plan_footprint(plan: CoveragePlan, blade: bool = True) -> Optional[Footprint]:

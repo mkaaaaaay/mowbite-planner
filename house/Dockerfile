@@ -6,7 +6,7 @@
 FROM ubuntu:focal@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        python3 python3-pip python3-numpy git ca-certificates \
+        python3 python3-pip python3-numpy git ca-certificates g++ python3-dev \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m pip install --no-cache-dir shapely==2.0.7 paho-mqtt==2.1.0 \
     && useradd --system --create-home mowbite && mkdir /data && chown mowbite /data

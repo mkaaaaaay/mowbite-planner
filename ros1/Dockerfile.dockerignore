@@ -3,3 +3,4 @@
 !ros2/mowbite_planner/mowbite_planner
 !sim/mowbite_sim
 **/__pycache__
+**/*.so

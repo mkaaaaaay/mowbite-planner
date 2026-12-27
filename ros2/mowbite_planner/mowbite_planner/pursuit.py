@@ -113,12 +113,22 @@ class _Driver:
             inside(xs, ys)
         self.most = TRACE_STEP / TRACE_R
         self.grid = [-self.most + j * TRACE_TURN for j in range(int(2.0 * self.most / TRACE_TURN) + 1)]
+        # (in C++ where the body and the area are: Footprint.fitting, _Inside)
+        self.body = getattr(getattr(fits, '__self__', None), '_body', None)
+        self.area = getattr(inside, 'area', None)
+        if self.body is not None and self.area is not None:
+            self._grid, self._out = (ctypes.c_double * len(self.grid))(*self.grid), (ctypes.c_double * 3)()
+            self._of = self.body.at, self.area.at, ctypes.addressof(self._grid), len(self.grid), TRACE_STEP, TRACE_AHEAD
 
     def _step(self, p: Pose2D, want: float) -> Optional[Pose2D]:
         """The next pose from p, on an arc turning the heading by the turn closest to want (TRACE_TURN apart, as far
         as the tightest turn) where it keeps inside and the body fits, and TRACE_AHEAD poses straight on fit too (else
         the first that fits only there)."""
         check()  # (a planning stopped from outside ends here, progress.stoppable)
+        if self.body is not None and self.area is not None:
+            got = native.LIB.mb_drive_step(*self._of, p.x, p.y, p.yaw, want, self._out)
+            if got != 2:
+                return Pose2D(*self._out) if got else None
         first = None
         for turns in ([want], None):  # (want's alone first: mostly it's that one)
             if turns is None:
@@ -180,9 +190,18 @@ def _inside(pts: Sequence[XY], hole: bool, room=None) -> Callable:
         (room if room is not None else shape.buffer(TRACE_OUT + 1.0, 4)).difference(shape.buffer(-TRACE_IN, 4))
     if room is not None:
         region = region.intersection(room)
-    if contains_xy is not None:
-        prep(region)  # (shapely 2 prepares it in place: the many points tested much quicker)
-        return lambda x, y: contains_xy(region, x, y)
-    kept = prep(region)
-    return lambda x, y: [kept.contains(Point(a, b)) for a, b in zip(x, y)] if isinstance(x, list) else \
-        kept.contains(Point(x, y))
+    return _Inside(region)
+
+
+class _Inside:
+    """Whether points lie in region: inside(x, y), or a list of each."""
+
+    def __init__(self, region) -> None:
+        self.region, self.kept = region, prep(region)  # (shapely 2 prepares it in place: many points much quicker)
+        self.area = native.Area.of(region)
+
+    def __call__(self, x, y):
+        if contains_xy is not None:
+            return contains_xy(self.region, x, y)
+        return [self.kept.contains(Point(a, b)) for a, b in zip(x, y)] if isinstance(x, list) else \
+            self.kept.contains(Point(x, y))

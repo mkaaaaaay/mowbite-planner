@@ -30,6 +30,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from . import native
 from .mathutil import TWO_PI, Pose2D, normalize_angle
 
 XY = Tuple[float, float]
@@ -84,6 +85,8 @@ def sample_straight(x0: float, y0: float, x1: float, y1: float, yaw: float, step
     length = math.hypot(x1 - x0, y1 - y0)
     n = max(1, int(math.ceil(length / step - 1e-9))) if step > 0 else 1
     yaw = normalize_angle(yaw)
+    if native.POSES is not None:
+        return native.POSES.mb_straight(Pose2D, x0, y0, x1, y1, yaw, n)
     return [_pose(Pose2D, (x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, yaw)) for i in range(n + 1)]
 
 
@@ -97,6 +100,8 @@ def sample_arc(x: float, y: float, heading: float, radius: float, turn: float, s
     if step > 0:
         n = max(n, abs(turn) * radius / step)
     n = max(1, int(math.ceil(n - 1e-9)))
+    if native.POSES is not None:
+        return native.POSES.mb_arc(Pose2D, cx, cy, side * radius, heading, turn, n)
     out = []
     sr, sin, cos, fmod, pi = side * radius, math.sin, math.cos, math.fmod, math.pi  # (the same sums, quicker)
     for i in range(n + 1):
@@ -113,6 +118,8 @@ def same_position(a, b) -> bool:
 def extend(out: List[Pose2D], poses: Sequence[Pose2D]) -> List[Pose2D]:
     """Appends poses to out (in place). Of two poses on the same position only the later one stays: it has
     the heading the mower leaves with."""
+    if native.POSES is not None:
+        return native.POSES.mb_extend(out, poses, SAME_POSITION)
     q = out[-1] if out else None
     for p in poses:  # (same_position, written out: a lot of poses come through here)
         if q is not None and -SAME_POSITION < q[0] - p[0] < SAME_POSITION and \

@@ -1,39 +1,63 @@
-"""The planner's inner loops in C++ (native/planner.cpp, built into libmowbite_native.so beside this file): the same
-answers as the Python here to the bit, only sooner. Where it isn't built, doesn't load or is another version (LIB None)
-the Python works everything out itself. MOWBITE_NATIVE=0 turns it off."""
+"""The planner's inner loops in C++ (planner.cpp, built into libmowbite_native.so beside this file): the same answers as
+the Python here to the bit, only sooner. Where it isn't built, doesn't load or is another version (LIB None) the Python
+works everything out itself. MOWBITE_NATIVE=0 turns it off.
+
+  native.py [folder]   builds it (into folder); where that fails it says so, no error: the planner goes without"""
 
 import ctypes
 import os
+import shutil
+import subprocess
+import sys
+import sysconfig
 from array import array
-from ctypes import POINTER, c_double, c_int32, c_int64, c_void_p
+from ctypes import POINTER, c_double, c_int32, c_int64, c_uint32, c_void_p, py_object
 from itertools import chain
 from typing import Optional, Sequence
 
 import numpy
 
-VERSION = 1
-FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'libmowbite_native.so')
+VERSION = 3
+HERE, NAME = os.path.dirname(os.path.abspath(__file__)), 'libmowbite_native.so'
+FILE = os.path.join(HERE, NAME)
+# (no fused multiply-adds, no sincos() for sin() and cos(): other bits than Python's)
+FLAGS = ('-std=c++14', '-O2', '-fPIC', '-shared', '-ffp-contract=off', '-fno-builtin-sin', '-fno-builtin-cos')
 
 _D, _I = POINTER(c_double), POINTER(c_int64)
 # what each function takes and answers
 _CALLS = {
     'mb_steps_new': (c_void_p, [c_int32] * 3 + [c_void_p] * 6),
     'mb_steps_free': (None, [c_void_p]),
-    'mb_tree_new': (c_void_p, [c_void_p] + [c_int64] * 4 + [c_int32] * 2 + [c_double, c_void_p, c_int64] +
-                    [c_void_p] * 3),
+    'mb_tree_new': (c_void_p, [c_void_p] + [c_int64] * 4 + [c_int32] * 2 + [c_double, c_void_p, c_void_p, c_uint32,
+                                                                                      c_int64] + [c_void_p] * 3),
     'mb_tree_free': (None, [c_void_p]),
     'mb_tree_grow': (None, [c_void_p] * 3 + [c_double, c_int64, _I]),
     'mb_tree_states': (None, [c_void_p, POINTER(c_void_p)]),
     'mb_tree_goals': (c_int64, [c_void_p] * 5 + [c_double, c_void_p, c_int64, c_void_p, c_void_p]),
     'mb_tree_first_in': (c_int64, [c_void_p, c_void_p, c_int64]),
-    'mb_fits': (None, [c_void_p, c_int64, c_int64, c_void_p, c_int32, c_int32, c_void_p]),
+    'mb_fits': (None, [c_void_p, c_void_p, c_int64, c_int64, c_void_p, c_int32, c_int32, c_void_p]),
     'mb_grid_in': (None, [c_void_p, c_int64, c_void_p, c_int64, c_void_p, c_int64, c_void_p]),
     'mb_body_new': (c_void_p, [c_void_p, c_int64, c_void_p, c_int32, c_void_p, c_int64] + [c_double] * 3),
     'mb_body_free': (None, [c_void_p]),
     'mb_body_fit': (None, [c_void_p, c_void_p, c_int64, c_void_p]),
     'mb_body_fitting': (c_int64, [c_void_p, c_void_p, c_int64]),
     'mb_body_turns': (c_int32, [c_void_p, c_double, c_double, c_void_p, c_int64, c_double, c_double, c_int32]),
+    'mb_area_new': (c_void_p, [c_void_p, c_int64]),
+    'mb_area_free': (None, [c_void_p]),
+    'mb_area_has': (c_int32, [c_void_p, c_double, c_double]),
+    'mb_area_way': (c_int32, [c_void_p, c_void_p, c_int64]),
+    'mb_area_ways': (None, [c_void_p, c_double, c_double, c_void_p, c_int64, c_void_p]),
+    'mb_near': (None, [c_void_p, c_int64, c_int64, c_void_p, c_int64, c_double, c_void_p, c_void_p]),
+    'mb_drive_step': (c_int32, [c_void_p] * 3 + [c_int32, c_double, c_int32] + [c_double] * 4 + [_D]),
     'mb_project': (None, [c_void_p, c_void_p, c_int64] + [c_double] * 5 + [_D]),
+    'mb_turning': (None, [c_void_p, c_int64] + [c_double] * 3 + [c_void_p]),
+    'mb_python': (c_int32, []),
+}
+# those that make Python's lists (POSES), there where it's built for the Python that runs
+_POSES = {
+    'mb_arc': (py_object, [py_object] + [c_double] * 5 + [c_int64]),
+    'mb_straight': (py_object, [py_object] + [c_double] * 5 + [c_int64]),
+    'mb_extend': (py_object, [py_object, py_object, c_double]),
 }
 
 
@@ -45,15 +69,46 @@ def _load(path: str) -> Optional[ctypes.PyDLL]:
         lib.mb_version.restype = c_int32
         if lib.mb_version() != VERSION:
             return None
-        for name, (res, args) in _CALLS.items():
-            call = getattr(lib, name)
-            call.restype, call.argtypes = res, args
+        for calls in (_CALLS, _POSES):
+            if calls is _POSES and not _python(lib):
+                break
+            for name, (res, args) in calls.items():
+                call = getattr(lib, name)
+                call.restype, call.argtypes = res, args
     except (OSError, AttributeError):
         return None
     return lib
 
 
+def _python(lib: ctypes.PyDLL) -> bool:
+    return lib.mb_python() == sys.hexversion >> 16
+
+
 LIB = _load(FILE)
+POSES = LIB if LIB is not None and _python(LIB) else None
+
+
+def build(folder: str = HERE) -> str:
+    """Builds planner.cpp into folder: '' or why that didn't work (what was there before stays then)."""
+    cxx = os.environ.get('CXX') or next((c for c in ('c++', 'g++', 'clang++') if shutil.which(c)), None)
+    if cxx is None:
+        return 'no C++ compiler'
+    into, why = os.path.join(folder, NAME), ''
+    # (the C++ library linked in where there is one to: an image may come without)
+    for more in (('-static-libstdc++', '-static-libgcc'), ()):
+        try:
+            done = subprocess.run([cxx, *FLAGS, *more, '-I' + sysconfig.get_paths()['include'], os.path.join(HERE, 'planner.cpp'), '-o', into + '.new'],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+            why = done.stdout.decode(errors='replace')[-2000:] or 'it failed' if done.returncode else \
+                '' if _load(into + '.new') is not None else 'built, but it does not load'
+        except (OSError, subprocess.SubprocessError) as e:
+            why = str(e)
+        if not why:
+            os.replace(into + '.new', into)
+            return ''
+    if os.path.exists(into + '.new'):
+        os.remove(into + '.new')
+    return why
 
 
 def view(at: int, count: int, dtype) -> numpy.ndarray:
@@ -74,6 +129,43 @@ def edges(geom) -> Optional[numpy.ndarray]:
             c = numpy.asarray(ring.coords)[:, :2]
             out.append(numpy.hstack([c[:-1], c[1:]]))
     return numpy.ascontiguousarray(numpy.vstack(out), float)
+
+
+class Area:
+    """An area asked about points and ways in it: 1 (in it), 0 or 2 (too close to its edges to say, GEOS has to)."""
+
+    def __init__(self, geom) -> None:
+        self.at, self.free = None, LIB.mb_area_free
+        sides = edges(geom)
+        if sides is not None:
+            self.at = LIB.mb_area_new(sides.ctypes.data, len(sides))
+
+    @classmethod
+    def of(cls, geom) -> Optional['Area']:
+        """None where it isn't built or can't take geom."""
+        got = cls(geom) if LIB is not None else None
+        return got if got is not None and got.at is not None else None
+
+    def __del__(self) -> None:
+        if self.at is not None:
+            self.free(self.at)
+
+    def has(self, x: float, y: float) -> int:
+        return LIB.mb_area_has(self.at, x, y)
+
+    def way(self, pts: Sequence) -> int:
+        """The way along pts ((x, y), one after the other)."""
+        flat = array('d', chain.from_iterable(pts))
+        return LIB.mb_area_way(self.at, flat.buffer_info()[0], len(pts)) if len(flat) == 2 * len(pts) else 2
+
+    def ways(self, p: Sequence[float], others: Sequence) -> Optional[bytearray]:
+        """The straight ways from p to each of others."""
+        flat, out = array('d', chain.from_iterable(others)), bytearray(len(others))
+        if len(flat) != 2 * len(others):
+            return None
+        LIB.mb_area_ways(self.at, p[0], p[1], flat.buffer_info()[0], len(others),
+                         ctypes.addressof(ctypes.c_char.from_buffer(out)))
+        return out
 
 
 class Body:
@@ -120,3 +212,9 @@ class Body:
         got = LIB.mb_body_turns(self.at, x, y, flat.buffer_info()[0], len(flat), *(back or (0.0, 0.0)),
                                 0 if back is None else 1)
         return None if got == 2 else bool(got)
+
+
+if __name__ == '__main__':
+    WHY = build(*sys.argv[1:2])
+    print(f'mowbite_planner: the C++ is not built, planning in Python only: {WHY}' if WHY else
+          'mowbite_planner: the C++ is built')

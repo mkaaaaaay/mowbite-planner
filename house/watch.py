@@ -125,6 +125,13 @@ class Repo:
         archive = self.git('archive', '--format=tar', commit, PACKAGE)
         subprocess.run(['tar', '-x', '-C', tmp, '--strip-components=%d' % (PACKAGE.count('/'))], input=archive,
                        capture_output=True, check=True)
+        native = os.path.join(tmp, 'mowbite_planner', 'native.py')
+        if os.path.exists(native):  # (its inner loops in C++; where that can't be built it plans without, slower)
+            try:
+                done = subprocess.run([sys.executable, native], capture_output=True, timeout=900)
+                log.info('%s', done.stdout.decode(errors='replace').strip()[:500])
+            except (OSError, subprocess.SubprocessError) as e:
+                log.warning('the C++ of code %s not built: %s', commit[:7], e)
         shutil.rmtree(folder, ignore_errors=True)
         os.replace(tmp, folder)
 

@@ -1,6 +1,13 @@
 // The planner's inner loops (see mowbite_planner/native.py): the same steps on doubles as the Python they stand in for,
 // so the same plans, to the bit. Built without contracting to fused multiply-adds (-ffp-contract=off): those round
 // once where Python rounds twice.
+#if defined(__has_include)
+#if __has_include(<Python.h>)
+#define MB_PYTHON  // (lists of poses made here too, see the end)
+#include <Python.h>
+#endif
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -9,7 +16,7 @@
 #include <map>
 #include <vector>
 
-extern "C" int32_t mb_version() { return 1; }
+extern "C" int32_t mb_version() { return 3; }
 
 // --- nooks.py: the search's tree ------------------------------------------------------------------------------------
 
@@ -34,6 +41,10 @@ struct Tree {
   double bucket;
   const Steps* steps;
   uint8_t* seen;  // (Python's)
+  // for each place and heading the cheapest bucket something waits in for it, with the tree's number (Python's, one for
+  // all trees of a window, so it's never cleared): what waits there later comes too late
+  uint32_t *queued, number;
+  static const uint32_t MOST = 4095;  // buckets told apart
   std::map<int64_t, std::vector<Item>> todo;
   int64_t next = 0, last = 0;
   std::vector<double> x, y, cost;
@@ -68,7 +79,8 @@ void* mb_steps_new(int32_t headings, int32_t ways, int32_t total, const double* 
 void mb_steps_free(void* s) { delete static_cast<Steps*>(s); }
 
 void* mb_tree_new(const void* steps, int64_t n, int64_t m, int64_t kn, int64_t km, int32_t headings, int32_t key,
-                  double bucket, uint8_t* seen, int64_t count, const double* x, const double* y, const int64_t* h) {
+                  double bucket, uint8_t* seen, uint32_t* queued, uint32_t number, int64_t count, const double* x,
+                  const double* y, const int64_t* h) {
   Tree* t = new Tree;
   t->n = n;
   t->m = m;
@@ -79,6 +91,8 @@ void* mb_tree_new(const void* steps, int64_t n, int64_t m, int64_t kn, int64_t k
   t->bucket = bucket;
   t->steps = static_cast<const Steps*>(steps);
   t->seen = seen;
+  t->queued = queued;
+  t->number = number << 12;
   std::vector<Item>& v = t->todo[0];
   v.reserve(count);
   for (int64_t i = 0; i < count; ++i) v.push_back({x[i], y[i], 0.0, -1, int16_t(h[i]), -1});
@@ -126,10 +140,14 @@ void mb_tree_grow(void* tree, const uint8_t* ok, const uint8_t* turns, double co
         if (!all) continue;
         const int32_t j = s.last[q];
         const double x2 = x + dx[j], y2 = y + dy[j], c2 = c + s.cost[q];
-        if (t.seen[t.key_of(x2, y2, to[j])]) continue;
+        const int64_t key = t.key_of(x2, y2, to[j]);
+        if (t.seen[key]) continue;
         const int64_t into = std::max(int64_t(std::nearbyint(c2 / t.bucket)), b + 1);
-        t.todo[into].push_back({x2, y2, c2, int32_t(i), int16_t(to[j]), int8_t(q)});
         t.last = std::max(t.last, into);
+        const uint32_t was = t.queued[key], now_in = uint32_t(std::min<int64_t>(into, Tree::MOST));
+        if ((was & ~Tree::MOST) == t.number && (was & Tree::MOST) <= now_in && now_in < Tree::MOST) continue;
+        t.queued[key] = t.number | now_in;
+        t.todo[into].push_back({x2, y2, c2, int32_t(i), int16_t(to[j]), int8_t(q)});
       }
     }
   }
@@ -177,9 +195,9 @@ int64_t mb_tree_first_in(void* tree, const uint8_t* cells, int64_t from) {
 // --- nooks.py: where the body fits ----------------------------------------------------------------------------------
 
 // For each cell of space (n x m) whether every cell (i, j) of mask (2 reach + 1 a side, its middle on the cell) lies in
-// space, those reaching past the edge not. 64 cells at once.
-void mb_fits(const uint8_t* space, int64_t n, int64_t m, const uint8_t* masks, int32_t count, int32_t reach,
-             uint8_t* out) {
+// space, those reaching past the edge not, and in which it's asked at all (may). 64 cells at once.
+void mb_fits(const uint8_t* space, const uint8_t* may, int64_t n, int64_t m, const uint8_t* masks, int32_t count,
+             int32_t reach, uint8_t* out) {
   const int32_t side = 2 * reach + 1;
   const int64_t words = (m + 63) / 64 + 1;
   int32_t levels = 1;
@@ -204,6 +222,8 @@ void mb_fits(const uint8_t* space, int64_t n, int64_t m, const uint8_t* masks, i
       for (int64_t w = 0; w < words; ++w) into[w] = from[w] | shifted(from, int64_t(1) << (k - 1), w);
     }
   std::vector<uint64_t> bad(static_cast<size_t>(words));
+  std::vector<uint8_t> any(static_cast<size_t>(n));
+  for (int64_t i = 0; i < n; ++i) any[size_t(i)] = std::memchr(may + i * m, 1, size_t(m)) != nullptr;
   for (int32_t h = 0; h < count; ++h) {
     const uint8_t* mask = masks + size_t(h) * side * side;
     struct Run { int32_t row, a, b, k; };
@@ -219,6 +239,11 @@ void mb_fits(const uint8_t* space, int64_t n, int64_t m, const uint8_t* masks, i
         j = e;
       }
     for (int64_t i = 0; i < n; ++i) {
+      uint8_t* o = out + (h * n + i) * m;
+      if (!any[size_t(i)]) {
+        std::memset(o, 0, size_t(m));
+        continue;
+      }
       std::fill(bad.begin(), bad.end(), 0);
       for (const Run& r : all) {
         if (i + r.row < 0 || i + r.row >= n) {
@@ -228,8 +253,7 @@ void mb_fits(const uint8_t* space, int64_t n, int64_t m, const uint8_t* masks, i
         const uint64_t* row = &runs[r.k][size_t((i + r.row) * words)];
         for (int64_t w = 0; w < words; ++w) bad[size_t(w)] |= shifted(row, r.a, w) | shifted(row, r.b, w);
       }
-      uint8_t* o = out + (h * n + i) * m;
-      for (int64_t j = 0; j < m; ++j) o[j] = !((bad[size_t(j / 64)] >> (j % 64)) & 1);
+      for (int64_t j = 0; j < m; ++j) o[j] = may[i * m + j] & uint8_t(~(bad[size_t(j / 64)] >> (j % 64)) & 1);
     }
   }
 }
@@ -397,6 +421,64 @@ class Area {
     return unsure ? UNSURE : has(p[0].x, p[0].y);
   }
 
+  // Whether none of its edges is closer than r to (x, y).
+  bool clear(double x, double y, double r) const {
+    for (int64_t j = std::max<int64_t>(row(y - r), 0); j <= std::min(row(y + r), ny_ - 1); ++j)
+      for (int64_t i = std::max<int64_t>(col(x - r), 0); i <= std::min(col(x + r), nx_ - 1); ++i)
+        for (int32_t k : cells_[size_t(j * nx_ + i)]) {
+          const Edge& g = edges_[size_t(k)];
+          const double dx = g.x2 - g.x1, dy = g.y2 - g.y1;
+          const double t = std::min(std::max(((x - g.x1) * dx + (y - g.y1) * dy) / (dx * dx + dy * dy), 0.0), 1.0);
+          if (std::hypot(g.x1 + t * dx - x, g.y1 + t * dy - y) <= r) return false;
+        }
+    return true;
+  }
+
+  void bounds(double* b) const {
+    b[0] = x0_;
+    b[1] = y0_;
+    b[2] = x0_ + double(nx_) * SIDE;
+    b[3] = y0_ + double(ny_) * SIDE;
+  }
+
+  // Whether the straight way from a to b lies in it.
+  Answer covers(const Pt& a, const Pt& b) {
+    const double dx = b.x - a.x, dy = b.y - a.y, length = std::hypot(dx, dy), dl = TOUCH * length;
+    if (!(std::fabs(a.x) < 1e6 && std::fabs(a.y) < 1e6 && std::fabs(b.x) < 1e6 && std::fabs(b.y) < 1e6) ||
+        length < 1e-6)
+      return UNSURE;
+    const double x0 = std::min(a.x, b.x) - TOUCH, x1 = std::max(a.x, b.x) + TOUCH;
+    const double y0 = std::min(a.y, b.y) - TOUCH, y1 = std::max(a.y, b.y) + TOUCH;
+    ++now_;
+    bool unsure = false;
+    for (int64_t j = std::max<int64_t>(row(y0 - 1e-6), 0); j <= std::min(row(y1 + 1e-6), ny_ - 1); ++j) {
+      double lo = x0, hi = x1;  // (the columns it's in on this row)
+      if (std::fabs(dy) > 1e-6) {
+        const double t1 = std::min(std::max((y0_ + double(j) * SIDE - 1e-6 - a.y) / dy, 0.0), 1.0);
+        const double t2 = std::min(std::max((y0_ + double(j + 1) * SIDE + 1e-6 - a.y) / dy, 0.0), 1.0);
+        lo = std::min(a.x + t1 * dx, a.x + t2 * dx);
+        hi = std::max(a.x + t1 * dx, a.x + t2 * dx);
+      }
+      for (int64_t i = std::max<int64_t>(col(lo - 1e-6), 0); i <= std::min(col(hi + 1e-6), nx_ - 1); ++i)
+        for (int32_t k : cells_[size_t(j * nx_ + i)]) {
+          if (mark_[size_t(k)] == now_) continue;
+          mark_[size_t(k)] = now_;
+          const Edge& g = edges_[size_t(k)];
+          if (std::max(g.x1, g.x2) < x0 || std::min(g.x1, g.x2) > x1 || std::max(g.y1, g.y2) < y0 ||
+              std::min(g.y1, g.y2) > y1)
+            continue;
+          const double ex = g.x2 - g.x1, ey = g.y2 - g.y1, el = TOUCH * std::hypot(ex, ey);
+          const double s1 = dx * (g.y1 - a.y) - dy * (g.x1 - a.x), s2 = dx * (g.y2 - a.y) - dy * (g.x2 - a.x);
+          if ((s1 > dl && s2 > dl) || (s1 < -dl && s2 < -dl)) continue;
+          const double s3 = ex * (a.y - g.y1) - ey * (a.x - g.x1), s4 = ex * (b.y - g.y1) - ey * (b.x - g.x1);
+          if ((s3 > el && s4 > el) || (s3 < -el && s4 < -el)) continue;
+          if (std::fabs(s1) > dl && std::fabs(s2) > dl && std::fabs(s3) > el && std::fabs(s4) > el) return NO;
+          unsure = true;
+        }
+    }
+    return unsure ? UNSURE : has(a.x, a.y);
+  }
+
  private:
   static constexpr double SIDE = 0.2;
   int64_t row(double y) const { return int64_t(std::floor((y - y0_) / SIDE)); }
@@ -434,13 +516,61 @@ std::vector<Pt> hull(std::vector<Pt> p) {
   return h;
 }
 
+// What an area says for all of a square of places at once: whatever way it faces, what's within r of there lies in it
+// (YES), out of it (NO), or it depends (UNSURE); looked at when it's first asked about.
+class Quick {
+ public:
+  Quick(const Area& area, double r) : area_(area), r_(r + SIDE * 0.7072 + 1e-6) {
+    area.bounds(b_);
+    nx_ = int64_t((b_[2] - b_[0]) / SIDE) + 1;
+    ny_ = int64_t((b_[3] - b_[1]) / SIDE) + 1;
+    known_.assign(size_t(nx_ * ny_), 3);
+  }
+
+  Answer operator()(double x, double y) {
+    const double i = std::floor((x - b_[0]) / SIDE), j = std::floor((y - b_[1]) / SIDE);
+    if (!(i >= 0.0 && j >= 0.0 && i < double(nx_) && j < double(ny_))) return UNSURE;
+    uint8_t& k = known_[size_t(int64_t(j) * nx_ + int64_t(i))];
+    if (k == 3) {
+      const double cx = b_[0] + (i + 0.5) * SIDE, cy = b_[1] + (j + 0.5) * SIDE;
+      k = area_.clear(cx, cy, r_) ? area_.has(cx, cy) : UNSURE;
+    }
+    return Answer(k);
+  }
+
+ private:
+  static constexpr double SIDE = 0.1;
+  const Area& area_;
+  double r_, b_[4];
+  int64_t nx_, ny_;
+  std::vector<uint8_t> known_;
+};
+
+double reach_of(const std::vector<Pt>& p) {
+  double r = 0.0;
+  for (const Pt& q : p) r = std::max(r, std::hypot(q.x, q.y));
+  return r;
+}
+
 struct Body {
   Area space;
   std::vector<Pt> corners;
   bool blade = false;
   Area over;  // the zone the blade's middle keeps out of
   double ahead = 0.0, left = 0.0, turn = 0.0;
+  Quick fits, blades;
   std::vector<Pt> at;
+
+  Body(const double* edges, int64_t count, const double* c, int32_t n, const double* zone, int64_t zones, double ahead,
+       double left, double turn)
+      : space(edges, count), corners(points(c, n)), blade(zones > 0), over(zone, zones), ahead(ahead), left(left),
+        turn(turn), fits(space, reach_of(corners)), blades(over, std::hypot(ahead, left)) {}
+
+  static std::vector<Pt> points(const double* c, int32_t n) {
+    std::vector<Pt> p;
+    for (int32_t k = 0; k < n; ++k) p.push_back({c[2 * k], c[2 * k + 1]});
+    return p;
+  }
 
   void place(double x, double y, double yaw, std::vector<Pt>& out) const {
     const double c = std::cos(yaw), s = std::sin(yaw);
@@ -454,9 +584,7 @@ extern "C" {
 
 void* mb_body_new(const double* edges, int64_t count, const double* corners, int32_t n, const double* over,
                   int64_t overs, double ahead, double left, double turn) {
-  Body* b = new Body{Area(edges, count), {}, overs > 0, Area(over, overs), ahead, left, turn, {}};
-  for (int32_t k = 0; k < n; ++k) b->corners.push_back({corners[2 * k], corners[2 * k + 1]});
-  return b;
+  return new Body(edges, count, corners, n, over, overs, ahead, left, turn);
 }
 
 void mb_body_free(void* b) { delete static_cast<Body*>(b); }
@@ -467,10 +595,13 @@ void mb_body_fit(void* body, const double* poses, int64_t n, uint8_t* out) {
   Body& b = *static_cast<Body*>(body);
   for (int64_t k = 0; k < n; ++k) {
     const double x = poses[3 * k], y = poses[3 * k + 1], yaw = poses[3 * k + 2];
-    b.at.clear();
-    b.place(x, y, yaw, b.at);
-    uint8_t got = b.space.covers(b.at);
-    if (got != NO && b.blade)
+    uint8_t got = b.fits(x, y);
+    if (got == UNSURE) {
+      b.at.clear();
+      b.place(x, y, yaw, b.at);
+      got = b.space.covers(b.at);
+    }
+    if (got != NO && b.blade && b.blades(x, y) != NO)
       for (int i = b.turn != 0.0 ? -1 : 0; i <= (b.turn != 0.0 ? 1 : 0) && got != NO; ++i) {
         const double c = std::cos(yaw + i * b.turn), s = std::sin(yaw + i * b.turn);
         const Answer in = b.over.has(x + b.ahead * c - b.left * s, y + b.ahead * s + b.left * c);
@@ -512,7 +643,101 @@ int32_t mb_body_turns(void* body, double x, double y, const double* yaws, int64_
   return got;
 }
 
-// --- pursuit.py: _Ring.project --------------------------------------------------------------------------------------
+// --- an area (native.Area): points and ways in it ------------------------------------------------------------------
+
+void* mb_area_new(const double* edges, int64_t count) { return new Area(edges, count); }
+
+void mb_area_free(void* a) { delete static_cast<Area*>(a); }
+
+int32_t mb_area_has(void* area, double x, double y) { return static_cast<Area*>(area)->has(x, y); }
+
+// Whether the way along the n points lies in it: 1, 0, 2 where it's too close to its edges to say.
+int32_t mb_area_way(void* area, const double* pts, int64_t n) {
+  Area& a = *static_cast<Area*>(area);
+  int32_t got = YES;
+  for (int64_t k = 0; k + 1 < n; ++k) {
+    const Answer in = a.covers({pts[2 * k], pts[2 * k + 1]}, {pts[2 * k + 2], pts[2 * k + 3]});
+    if (in == NO) return NO;
+    if (in == UNSURE) got = UNSURE;
+  }
+  return got;
+}
+
+// The same of the straight way from (x, y) to each of the n points.
+void mb_area_ways(void* area, double x, double y, const double* pts, int64_t n, uint8_t* out) {
+  Area& a = *static_cast<Area*>(area);
+  for (int64_t k = 0; k < n; ++k) out[k] = a.covers({x, y}, {pts[2 * k], pts[2 * k + 1]});
+}
+
+// --- strokes.py: which points the blade gets to on lines ------------------------------------------------------------
+
+// For each line (x1, y1, x2, y2, stride values apart) how many of the points q lie within half of it (by_line), for
+// each point whether it does of any (any); either may be null.
+void mb_near(const double* lines, int64_t n, int64_t stride, const double* q, int64_t m, double half, int64_t* by_line,
+             uint8_t* any) {
+  for (int64_t i = 0; i < n; ++i) {
+    const double *l = lines + i * stride, ax = l[0], ay = l[1], dx = l[2] - ax, dy = l[3] - ay;
+    const double nn = std::max(dx * dx + dy * dy, 1e-12), far = half + 1e-6;
+    const double x0 = std::min(ax, l[2]) - far, x1 = std::max(ax, l[2]) + far;
+    const double y0 = std::min(ay, l[3]) - far, y1 = std::max(ay, l[3]) + far;
+    int64_t count = 0;
+    for (int64_t k = 0; k < m; ++k) {
+      const double x = q[2 * k], y = q[2 * k + 1];
+      if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+      const double t = std::min(std::max(((x - ax) * dx + (y - ay) * dy) / nn, 0.0), 1.0);
+      const double ex = x - ax - t * dx, ey = y - ay - t * dy;
+      if (!(ex * ex + ey * ey <= half * half)) continue;
+      ++count;
+      if (any) any[k] = 1;
+    }
+    if (by_line) by_line[i] = count;
+  }
+}
+
+// --- pursuit.py -----------------------------------------------------------------------------------------------------
+
+// _Driver._step: the next pose (out) from (x, y, yaw): 1, 0 where there's none, 2 where it's too close to say.
+int32_t mb_drive_step(void* body, void* inside, const double* grid, int32_t n, double step, int32_t ahead, double x,
+                      double y, double yaw, double want, double* out) {
+  const double pi = 3.141592653589793, two_pi = 2.0 * pi;
+  int32_t got = 0;
+  std::vector<double> turns;
+  for (int round = 0; round < 2; ++round) {  // (want's alone first: mostly it's that one)
+    if (round) {
+      turns.assign(grid, grid + n);
+      std::stable_sort(turns.begin(), turns.end(),
+                       [want](double a, double b) { return std::fabs(a - want) < std::fabs(b - want); });
+    } else {
+      turns.assign(1, want);
+    }
+    for (double t : turns) {
+      const double px = x + step * std::cos(yaw + 0.5 * t), py = y + step * std::sin(yaw + 0.5 * t);
+      double h = std::fmod(yaw + t + pi, two_pi);
+      if (h <= 0.0) h += two_pi;
+      h -= pi;
+      const Answer in = static_cast<Area*>(inside)->has(px, py);
+      if (in == UNSURE) return UNSURE;
+      if (in == NO) continue;
+      const double c = std::cos(h), s = std::sin(h);
+      int32_t fit = 0;
+      for (; fit <= ahead; ++fit) {
+        const double p[3] = {fit ? px + fit * step * c : px, fit ? py + fit * step * s : py, h};
+        uint8_t one;
+        mb_body_fit(body, p, 1, &one);
+        if (one == UNSURE) return UNSURE;
+        if (one == NO) break;
+      }
+      if (fit > ahead || (fit && !got)) {
+        out[0] = px;
+        out[1] = py;
+        out[2] = h;
+        got = 1;
+      }
+      if (fit > ahead) return 1;
+    }
+  }
+  return got;
+}
 
 // legs: ax, ay, dx, dy, length squared, length, where it starts along the ring, each; cum: where each point is along it
 void mb_project(const double* legs, const double* cum, int64_t n, double length, double x, double y, double u0,
@@ -541,5 +766,127 @@ void mb_project(const double* legs, const double* cum, int64_t n, double length,
   out[0] = found;
   out[1] = std::sqrt(best);
 }
+
+
+// --- drive.py: turning ----------------------------------------------------------------------------------------------
+
+// Which of the poses (x, y, yaw) lie on a turn: the way turns by `least` at least within win before and after.
+void mb_turning(const double* poses, int64_t n, double win, double eps, double least, uint8_t* out) {
+  const double pi = 3.141592653589793, two_pi = 2.0 * pi;
+  std::vector<double> s(size_t(n), 0.0), h(size_t(n), poses[2]);
+  double turned = 0.0;
+  for (int64_t k = 1; k < n; ++k) {
+    const double *p = poses + 3 * (k - 1), *q = p + 3;
+    s[size_t(k)] = s[size_t(k - 1)] + std::hypot(q[0] - p[0], q[1] - p[1]);
+    double d = std::fmod(q[2] - p[2] + pi, two_pi);
+    if (d < 0.0) d += two_pi;
+    turned = k > 1 ? turned + (d - pi) : d - pi;
+    h[size_t(k)] = poses[2] + turned;
+  }
+  for (int64_t k = 0; k < n; ++k) {
+    const int64_t a = std::lower_bound(s.begin(), s.end(), s[size_t(k)] - win - eps) - s.begin();
+    const int64_t b = std::upper_bound(s.begin(), s.end(), s[size_t(k)] + win + eps) - s.begin();
+    const auto ends = std::minmax_element(h.begin() + a, h.begin() + b);
+    out[k] = *ends.second - *ends.first >= least - eps;
+  }
+}
+
+// --- maneuvers.py: lists of poses, made here (Python.h was there as this was built) ---------------------------------
+
+// The Python it's built for (0x030d: 3.13), 0: none, these don't count then.
+int32_t mb_python() {
+#ifdef MB_PYTHON
+  return PY_VERSION_HEX >> 16;
+#else
+  return 0;
+#endif
+}
+
+#ifdef MB_PYTHON
+// kind(x, y, yaw), kind a tuple with nothing of its own (mathutil.Pose2D).
+static PyObject* pose(PyTypeObject* kind, double x, double y, double yaw) {
+  PyObject* p = kind->tp_alloc(kind, 3);
+  if (!p) return nullptr;
+  const double v[3] = {x, y, yaw};
+  for (int k = 0; k < 3; ++k) {
+    PyObject* f = PyFloat_FromDouble(v[k]);
+    if (!f) {
+      Py_DECREF(p);
+      return nullptr;
+    }
+    PyTuple_SET_ITEM(p, k, f);
+  }
+  return p;
+}
+
+// sample_arc's poses: round (cx, cy) sr off it (< 0: to the right), n + 1 of them from heading on, turning by turn.
+PyObject* mb_arc(PyObject* kind, double cx, double cy, double sr, double heading, double turn, int64_t n) {
+  const double pi = 3.141592653589793, two_pi = 2.0 * pi;
+  PyObject* out = PyList_New(n + 1);
+  for (int64_t i = 0; out && i <= n; ++i) {
+    const double h = heading + turn * double(i) / double(n), a = std::fmod(h + pi, two_pi);
+    PyObject* p = pose(reinterpret_cast<PyTypeObject*>(kind), cx + sr * std::sin(h), cy - sr * std::cos(h),
+                       (a <= 0.0 ? a + two_pi : a) - pi);
+    if (!p) Py_CLEAR(out);
+    else PyList_SET_ITEM(out, i, p);
+  }
+  return out;
+}
+
+// sample_straight's: n + 1 from (x0, y0) to (x1, y1), all facing yaw.
+PyObject* mb_straight(PyObject* kind, double x0, double y0, double x1, double y1, double yaw, int64_t n) {
+  PyObject* out = PyList_New(n + 1);
+  for (int64_t i = 0; out && i <= n; ++i) {
+    PyObject* p = pose(reinterpret_cast<PyTypeObject*>(kind), x0 + (x1 - x0) * double(i) / double(n),
+                       y0 + (y1 - y0) * double(i) / double(n), yaw);
+    if (!p) Py_CLEAR(out);
+    else PyList_SET_ITEM(out, i, p);
+  }
+  return out;
+}
+
+static bool place_of(PyObject* p, double* at) {
+  for (int k = 0; k < 2; ++k) {
+    if (PyTuple_Check(p) && PyTuple_GET_SIZE(p) > k) {
+      at[k] = PyFloat_AsDouble(PyTuple_GET_ITEM(p, k));
+    } else {
+      PyObject* f = PySequence_GetItem(p, k);
+      if (!f) return false;
+      at[k] = PyFloat_AsDouble(f);
+      Py_DECREF(f);
+    }
+    if (at[k] == -1.0 && PyErr_Occurred()) return false;
+  }
+  return true;
+}
+
+// extend: poses put onto the list out, of two within `same` of each other the later one only.
+PyObject* mb_extend(PyObject* out, PyObject* poses, double same) {
+  PyObject* seq = PySequence_Fast(poses, "poses");
+  if (!seq) return nullptr;
+  double q[2], p[2];
+  Py_ssize_t size = PyList_Size(out);
+  bool some = size > 0, ok = size >= 0 && (!some || place_of(PyList_GET_ITEM(out, size - 1), q));
+  for (Py_ssize_t k = 0; ok && k < PySequence_Fast_GET_SIZE(seq); ++k) {
+    PyObject* o = PySequence_Fast_GET_ITEM(seq, k);
+    ok = place_of(o, p);
+    if (!ok) break;
+    const double dx = some ? q[0] - p[0] : 0.0, dy = some ? q[1] - p[1] : 0.0;
+    if (some && -same < dx && dx < same && -same < dy && dy < same) {
+      Py_INCREF(o);
+      ok = PyList_SetItem(out, PyList_GET_SIZE(out) - 1, o) == 0;
+    } else {
+      ok = PyList_Append(out, o) == 0;
+    }
+    some = true;
+    q[0] = p[0];
+    q[1] = p[1];
+  }
+  Py_DECREF(seq);
+  if (!ok) return nullptr;
+  Py_INCREF(out);
+  return out;
+}
+#endif
 
 }  // extern "C"

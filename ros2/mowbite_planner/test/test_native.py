@@ -1,4 +1,4 @@
-"""The C++ (native/planner.cpp) says what the Python does, to the bit; skipped where it isn't built."""
+"""The C++ (planner.cpp) says what the Python does, to the bit; skipped where it isn't built."""
 
 import contextlib
 import math
@@ -8,7 +8,7 @@ import numpy
 import pytest
 from shapely.geometry import Point, Polygon
 
-from mowbite_planner import native, nooks, pursuit
+from mowbite_planner import drive, maneuvers, native, nooks, pursuit, strokes, transit
 from mowbite_planner.config import PlannerConfig
 from mowbite_planner.footprint import Blade, Footprint
 from mowbite_planner.mathutil import Pose2D
@@ -23,11 +23,12 @@ SHAPE = ((0.6, 0.15), (0.54, 0.235), (0.1, 0.235), (0.1, 0.18), (-0.12, 0.18), (
 @contextlib.contextmanager
 def python():
     """Worked out in Python in here."""
-    lib, native.LIB = native.LIB, None
+    lib, poses = native.LIB, native.POSES
+    native.LIB = native.POSES = None
     try:
         yield
     finally:
-        native.LIB = lib
+        native.LIB, native.POSES = lib, poses
 
 
 @pytest.mark.parametrize('corners', [RECT, SHAPE])
@@ -107,3 +108,87 @@ def test_search():
     for a, b in zip(quick.states(), plain.states()):
         assert numpy.array_equal(a, b)
     assert all(quick.way(i) == plain.way(i) for i in (0, 77, plain.size - 1))
+
+
+def test_ways():
+    """The same ways free or not: at random, along the edges, from corner to corner, through one point only."""
+    quick = transit.TransitPlanner(LAWN)
+    with python():
+        plain = transit.TransitPlanner(LAWN)
+    assert quick._area is not None and plain._area is None
+    rnd = random.Random(7)
+    corners = [c for ring in (LAWN.exterior, *LAWN.interiors) for c in ring.coords]
+    wider = [c for p in quick._polys for ring in (p.exterior, *p.interiors) for c in ring.coords]
+
+    def point():
+        return rnd.choice((rnd.choice(corners), rnd.choice(wider), (rnd.uniform(-1, 13), rnd.uniform(-1, 10)),
+                           (rnd.uniform(1, 8), rnd.uniform(1, 7))))
+    ways = [[point() for _ in range(rnd.choice((1, 2, 2, 2, 3, 5)))] for _ in range(6000)]
+    ways += [[a, b] for a, b in zip(wider, wider[1:])] + [[a, a] for a in corners]
+    want = [plain.is_free(w) for w in ways]
+    assert [quick.is_free(w) for w in ways] == want and 0.1 < sum(want) / len(want) < 0.9
+    for _ in range(100):
+        p, others = point(), [point() for _ in range(30)]
+        assert quick.free_from(p, others + [p]) == plain.free_from(p, others + [p])
+
+
+def test_driver():
+    """The same drives along the lawn's edge."""
+    def driver():
+        fp, ring = Footprint(LAWN, RECT), LAWN.buffer(-0.24).exterior.coords[:-1]
+        return pursuit._Driver(pursuit._Ring(ring), fp.fitting, pursuit._Inside(LAWN.buffer(-0.21)))
+    quick = driver()
+    with python():
+        plain = driver()
+    assert quick.body is not None and quick.area is not None and plain.body is None
+    rnd, got = random.Random(9), []
+    for _ in range(3000):
+        x, y = quick.ring.at(rnd.uniform(0, quick.ring.length))
+        ask = Pose2D(x + rnd.gauss(0, 0.05), y + rnd.gauss(0, 0.05), rnd.uniform(-math.pi, math.pi)), rnd.gauss(0, 0.1)
+        got.append(quick._step(*ask))
+        with python():
+            assert plain._step(*ask) == got[-1]
+    assert 0.1 < sum(p is not None for p in got) / len(got) < 0.9
+
+
+def test_blade():
+    """The same points mowed, by each line and by any."""
+    rnd = numpy.random.RandomState(2)
+    rest = strokes.Rest.__new__(strokes.Rest)
+    rest.half, rest.pts = 0.09, rnd.uniform(0, 5, (4000, 2))
+    ends = rnd.uniform(0, 5, (300, 2))
+    lines = numpy.hstack([ends, ends + rnd.uniform(-1, 1, (300, 2))])
+    lines[::50, 2:] = lines[::50, :2]
+    got = rest.covered(lines), rest.counts(lines, rest.pts)
+    with python():
+        want = rest.covered(lines), rest.counts(lines, rest.pts)
+    assert all(numpy.array_equal(a, b) for a, b in zip(got, want)) and 0 < want[0].sum() < 4000
+
+
+def test_poses():
+    """The same poses on arcs and straights, one after the other, and which of them turn."""
+    rnd = random.Random(4)
+
+    def made(k):
+        rnd.seed(k)
+        x, y, yaw = rnd.uniform(-9, 9), rnd.uniform(-9, 9), rnd.uniform(-7, 7)
+        ways = [maneuvers.sample_arc(x, y, yaw, rnd.uniform(0.0, 2), rnd.uniform(-4, 4), 0.1),
+                maneuvers.sample_straight(x, y, x + rnd.uniform(-2, 2), y, yaw, 0.1), [], [Pose2D(x, y, 1.0)],
+                [Pose2D(x + 1e-7, y, 2.0)], maneuvers.sample_straight(x, y, x, y, yaw, 0.1)]
+        rnd.shuffle(ways)
+        out = maneuvers.join(*ways)
+        return out, drive.turning(out).tolist()
+    got = [made(k) for k in range(3000)]
+    with python():
+        want = [made(k) for k in range(3000)]
+    assert got == want and any(any(t) for _, t in want) and not all(all(t) for _, t in want)
+    assert all(type(p) is Pose2D and all(type(v) is float for v in p) for out, _ in got for p in out)
+
+
+def test_build(tmp_path, monkeypatch):
+    """Built into a folder; where there's no compiler or it fails it says why, and nothing is left there."""
+    monkeypatch.setenv('CXX', 'false')
+    assert native.build(str(tmp_path)) != '' and not list(tmp_path.iterdir())
+    monkeypatch.delenv('CXX')
+    monkeypatch.setenv('PATH', str(tmp_path))
+    assert native.build(str(tmp_path)) == 'no C++ compiler'

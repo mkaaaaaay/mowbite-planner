@@ -2,11 +2,14 @@
 drive keeps spin_margin where it turns as a turn does (keeps_margin)."""
 
 import math
+from array import array
+from itertools import chain
 from typing import List, Optional, Sequence
 
 import numpy
 from shapely.geometry import LineString
 
+from . import native
 from .config import SPIN_LIMIT, XY, PlannerConfig
 from .footprint import Footprint
 from .maneuvers import connect, join, path_length, plan_turn, same_position, sample_straight
@@ -34,6 +37,10 @@ def turning(poses: Sequence[Pose2D]) -> numpy.ndarray:
     """Which poses lie on a turn, from the way alone: it turns TURN_DEG at least within TURN_WIN before and after."""
     if not poses:
         return numpy.zeros(0, bool)
+    if native.LIB is not None:
+        flat, out = array('d', chain.from_iterable(poses)), numpy.empty(len(poses), bool)
+        native.LIB.mb_turning(flat.buffer_info()[0], len(poses), TURN_WIN, EPS, TURN_DEG, out.ctypes.data)
+        return out
     xy = numpy.array([(p.x, p.y) for p in poses])
     s = numpy.concatenate([[0.0], numpy.cumsum(numpy.hypot(*numpy.diff(xy, axis=0).T))])
     yaw = numpy.array([p.yaw for p in poses])

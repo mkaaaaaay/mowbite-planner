@@ -4,7 +4,6 @@ and headings (a lattice, forwards only, on arcs of turn_radius at least, the bod
 the mower turns any way to the nearest of what's left it also gets away from, on to the next nearest, and out again.
 Limited by the states it looks at (STATES), not by time: the same garden always gets the same moves."""
 
-import ctypes
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -18,17 +17,14 @@ from .drive import TURN_DEG, TURN_WIN
 from .geometry import QUAD_SEGS, polygons
 from .maneuvers import dubins, path_length
 from .mathutil import Pose2D, normalize_angle
-from .progress import check
+from .nooktree import BUCKET, HEADINGS, KEY, State, Steps, Tree, tree
 from .strokes import MOVE_MIN, Kit, Move, Rest
 
-CELL = 0.02  # m, the raster of where the body fits; a state stands for KEY cells either way
-KEY = 2
-HEADINGS = 72
+CELL = 0.02  # m, the raster of where the body fits
 STEP = 0.1  # m a state is from the next about
 WIDE = 1.1  # m, the wider of the two arcs
 TIGHT = TURN_WIN * 2.0 / TURN_DEG * 1.05  # m, an arc no tighter is no turn that keeps spin_margin (drive.turning)
 TURN_COST = 0.15  # a step costs that much more for every heading it turns
-BUCKET = 0.04  # m of cost looked at at once
 GAIN = 0.2  # of the blade's disc still to mow for a pose to be a goal
 AHEAD = 0.8  # m a goal may be further than the nearest where it mows more for its way
 FAR = 8.0  # m in to the first goal, and out again, at most, NEXT m to the next one, looked at GROW m at a time
@@ -50,10 +46,7 @@ ASIDE = 1.6
 JOIN = 1.2
 JOINS = 12
 WAY_STATES = 6000000
-GROWN = 200000  # states grown at once at most (in C++, between looks at whether the planning is stopped)
 AWAY = 3.0  # m a section's end is from where the mower turns any way at most, for moves after it
-
-State = Tuple[float, float, int]  # cells, heading
 
 
 def _even(n: int) -> int:
@@ -66,6 +59,22 @@ def _even(n: int) -> int:
         if k == 1:
             return n
         n += 1
+
+
+def _in_grid(geom, xs, ys, x, y) -> numpy.ndarray:
+    """Whether geom contains each point of the grid of xs and ys (x, y: the points, one row of xs after the other)."""
+    edges = native.edges(geom) if native.LIB is not None else None
+    if edges is None:
+        shapely.prepare(geom)  # (shapely 2.0 doesn't by itself, far slower then)
+        return shapely.contains_xy(geom, x, y).reshape(len(xs), len(ys))
+    out = numpy.empty((len(xs), len(ys)), numpy.uint8)
+    native.LIB.mb_grid_in(edges.ctypes.data, len(edges), xs.ctypes.data, len(xs), ys.ctypes.data, len(ys),
+                          out.ctypes.data)
+    near = numpy.nonzero(out.ravel() == 2)[0]
+    if len(near):
+        shapely.prepare(geom)
+        out.ravel()[near] = shapely.contains_xy(geom, x[near], y[near])
+    return out.astype(bool)
 
 
 class _Raster:
@@ -88,7 +97,7 @@ class _Raster:
         k = self.pad
         self.inner = numpy.zeros((n, m), bool)
         self.inner[k:-k, k:-k] = True
-        ok = self._fits(self.raster(kit.fp.space), kit.fp.corners, reach) & self.raster(centre) & self.inner
+        ok = self._fits(self.raster(kit.fp.space), kit.fp.corners, reach, self.raster(centre) & self.inner)
         if kit.fp.blade is not None:
             over = self.raster(kit.fp.blade.zone.buffer(2.0 * self.off, 2))
             for h, (dx, dy) in enumerate(numpy.rint(self.blade).astype(int)):
@@ -99,21 +108,13 @@ class _Raster:
         self.size = (n // KEY + 1, m // KEY + 1)
         self.stuck = numpy.zeros(HEADINGS * self.size[0] * self.size[1], bool)  # states there's no way out from
         self.first = numpy.zeros(len(self.stuck), numpy.int32)
+        self.queued, self.trees = numpy.zeros(len(self.stuck), numpy.uint32), 0  # (nooktree's, in C++)
 
     def raster(self, geom) -> numpy.ndarray:
-        shapely.prepare(geom)  # (shapely 2.0 doesn't by itself, far slower then)
-        edges = native.edges(geom) if native.LIB is not None else None
-        if edges is not None:
-            out, (xs, ys) = numpy.empty(self.shape, numpy.uint8), self.axes
-            native.LIB.mb_grid_in(edges.ctypes.data, len(edges), xs.ctypes.data, len(xs), ys.ctypes.data, len(ys),
-                                  out.ctypes.data)
-            near = numpy.nonzero(out.ravel() == 2)[0]
-            out.ravel()[near] = shapely.contains_xy(geom, *(v[near] for v in self.grid))
-            return out.astype(bool)
-        return shapely.contains_xy(geom, *self.grid).reshape(self.shape)
+        return _in_grid(geom, *self.axes, *self.grid)
 
-    def _fits(self, space: numpy.ndarray, corners, reach: int) -> numpy.ndarray:
-        """For each heading and cell: whether the body, half a cell bigger, lies in space."""
+    def _fits(self, space: numpy.ndarray, corners, reach: int, may: numpy.ndarray) -> numpy.ndarray:
+        """For each heading and cell of may: whether the body, half a cell bigger, lies in space."""
         n, m = space.shape
         side = 2 * reach + 1
         masks = numpy.zeros((HEADINGS, side * side), numpy.uint8)
@@ -122,19 +123,18 @@ class _Raster:
         for h in range(HEADINGS):
             c, s = (f(self.base + 2.0 * math.pi * h / HEADINGS) for f in (math.cos, math.sin))
             body = Polygon([(c * x - s * y, s * x + c * y) for x, y in corners]).buffer(self.off, 2)
-            shapely.prepare(body)
-            masks[h] = shapely.contains_xy(body, kx, ky)
+            masks[h] = _in_grid(body, k, k, kx, ky).ravel()
         fits = numpy.zeros((HEADINGS, n, m), bool)
         if native.LIB is not None:
-            native.LIB.mb_fits(space.ctypes.data, n, m, masks.ctypes.data, HEADINGS, reach, fits.ctypes.data)
-            return fits  # (those reaching past the raster's edge not: outside inner)
+            native.LIB.mb_fits(space.ctypes.data, may.ctypes.data, n, m, masks.ctypes.data, HEADINGS, reach, fits.ctypes.data)
+            return fits
         out = numpy.fft.rfft2(~space)
         for h in range(HEADINGS):
             i, j = numpy.divmod(numpy.nonzero(masks[h])[0], side)
             mask = numpy.zeros((n, m))
             mask[(reach - i) % n, (reach - j) % m] = 1.0
             fits[h] = numpy.fft.irfft2(out * numpy.fft.rfft2(mask), (n, m)) < 0.5
-        return fits
+        return fits & may
 
     def key(self, x, y, h) -> numpy.ndarray:
         n, m = self.size
@@ -214,191 +214,6 @@ class _Window(_Raster):
         return float(before - self.left.sum())
 
 
-class _Steps:
-    """The steps from a state to the next, one after the other: x and y (cells) and the heading after each part of
-    them by the heading before, the first and last part of each, how many and what each costs."""
-
-    def __init__(self, ways: List[Tuple]) -> None:
-        self.cost = numpy.array([w[0] for w in ways])
-        self.dx, self.dy, self.to = (numpy.hstack([w[k] for w in ways]) for k in (1, 2, 3))
-        self.parts = numpy.array([w[1].shape[1] for w in ways])
-        self.last = numpy.cumsum(self.parts) - 1
-        self.first = self.last - self.parts + 1
-        self.native = None
-        if native.LIB is not None:
-            dx, dy = (numpy.ascontiguousarray(v, float) for v in (self.dx, self.dy))
-            to, first, last = (numpy.ascontiguousarray(v, numpy.int32) for v in (self.to, self.first, self.last))
-            self.free = native.LIB.mb_steps_free
-            self.native = native.LIB.mb_steps_new(*dx.shape[:1], len(ways), dx.shape[1], *(v.ctypes.data for v in (
-                dx, dy, to, self.cost, first, last)))
-
-    def __del__(self) -> None:
-        if getattr(self, 'native', None) is not None:
-            self.free(self.native)
-
-
-class _Tree:
-    """The states got to from some on, the cheapest first, grown as far as it's asked for: all of about the same cost
-    at once."""
-
-    def __init__(self, w: _Raster, steps: _Steps, x, y, h) -> None:
-        self.w, self.steps = w, steps
-        self.seen = numpy.zeros(len(w.stuck), bool)
-        none = numpy.full(len(x), -1)
-        self.todo = {0: [(x, y, h, none, none, numpy.zeros(len(x)))]}
-        self.next, self.last, self.size = 0, 0, 0  # the next cost to look at, the last there is any at
-        self.kept: List[Tuple] = []
-        self.off: Optional[numpy.ndarray] = None  # states the way to is no good after all
-
-    @property
-    def whole(self) -> bool:
-        """Whether that's all there are."""
-        return self.next > self.last
-
-    def needs(self, cost: float) -> bool:
-        """Whether there may be more up to cost (m) than so far."""
-        return self.next <= min(self.last, cost / BUCKET)
-
-    def states(self) -> Tuple:
-        """x, y, heading, the state before, the step from there, cost of all so far."""
-        if len(self.kept) > 1:
-            self.kept = [tuple(numpy.concatenate(v) for v in zip(*self.kept))]
-        return self.kept[0]
-
-    def grow(self, cost: float) -> int:
-        """All states up to cost (m): how many were looked at."""
-        w, steps, (n, m), before = self.w, self.steps, self.w.shape, self.size
-        while self.needs(cost):
-            check()  # (a planning stopped from outside ends here, progress.stoppable)
-            b, self.next = self.next, self.next + 1
-            if b not in self.todo:
-                continue
-            x, y, h, par, by, cost_at = (numpy.concatenate(v) for v in zip(*self.todo.pop(b)))
-            k = w.key(x, y, h)
-            ids = numpy.arange(len(k), dtype=numpy.int32)
-            w.first[k[::-1]] = ids[::-1]
-            new = ~self.seen[k] & (w.first[k] == ids)  # (one a place and heading)
-            x, y, h, par, by, cost_at, k = (v[new] for v in (x, y, h, par, by, cost_at, k))
-            self.seen[k] = True
-            ids = self.size + numpy.arange(len(k))
-            self.size += len(k)
-            # (small types: there are millions)
-            self.kept.append((x, y, h.astype(numpy.int16), par.astype(numpy.int32), by.astype(numpy.int8), cost_at))
-            xs, ys, hs = x[:, None] + steps.dx[h], y[:, None] + steps.dy[h], steps.to[h]
-            cells = (hs * n + (xs + 0.5).astype(int)) * m + (ys + 0.5).astype(int)
-            good = w.ok[cells]
-            if w.turns is not w.ok:
-                good[:, steps.first[1]:] = w.turns[cells[:, steps.first[1]:]]  # (the first step goes straight on)
-            i, q = numpy.nonzero(numpy.logical_and.reduceat(good, steps.first, axis=1))
-            j = steps.last[q]
-            x2, y2, h2 = xs[i, j], ys[i, j], hs[i, j]
-            fresh = ~self.seen[w.key(x2, y2, h2)]
-            x2, y2, h2, i, q = (v[fresh] for v in (x2, y2, h2, i, q))
-            c2 = cost_at[i] + steps.cost[q]
-            h2, q = h2.astype(numpy.int16), q.astype(numpy.int8)
-            into = numpy.maximum(numpy.rint(c2 / BUCKET).astype(int), b + 1)
-            order = numpy.argsort(into, kind='stable')
-            ends = numpy.nonzero(numpy.diff(into[order], append=-1))[0] + 1
-            for lo, hi in zip([0] + ends.tolist(), ends.tolist()):
-                o = order[lo:hi]
-                self.todo.setdefault(int(into[o[0]]), []).append((x2[o], y2[o], h2[o], ids[i[o]], q[o], c2[o]))
-            if len(order):
-                self.last = max(self.last, int(into[order[-1]]))
-        return self.size - before
-
-    def cut(self, i: int, bad: int) -> None:
-        """The way to i is no good at its state bad: neither to all it leads on to."""
-        par = self.states()[3]
-        chain = [i]
-        while par[chain[-1]] >= 0:
-            chain.append(int(par[chain[-1]]))
-        passed = 0
-        off = numpy.zeros(len(par), bool)
-        for j in chain[-2::-1]:
-            passed += self.steps.parts[self.states()[4][j]]
-            if passed >= bad:
-                off[j] = True
-                break
-        before = numpy.where(par >= 0, par, numpy.arange(len(par)))
-        for _ in range(int(math.log2(len(par) + 1)) + 1):
-            off |= off[before]
-            before = before[before]
-        if self.off is not None:
-            off[:len(self.off)] |= self.off
-        self.off = off
-
-    def goals(self, w: '_Window') -> Tuple[numpy.ndarray, numpy.ndarray]:
-        """The states that are goals (w.goal) there may be a way out from: which, and what each is worth."""
-        x, y, h, par = self.states()[:4]
-        worth = numpy.where((par >= 0) & ~w.stuck[w.key(x, y, h)], w.goal(x, y, h), 0.0)
-        if self.off is not None:
-            worth[:len(self.off)][self.off] = 0.0
-        hit = numpy.nonzero(worth > 0)[0]
-        return hit, worth[hit]
-
-    def first_in(self, cells: numpy.ndarray, done: int) -> Optional[int]:
-        """The first state in one of cells (of those from done on, none of the others is)."""
-        x, y = (v[done:] for v in self.states()[:2])
-        hit = cells[(x + 0.5).astype(int), (y + 0.5).astype(int)]
-        return done + int(numpy.argmax(hit)) if hit.any() else None
-
-    def way(self, i: int) -> List[State]:
-        """The states from the start to state i, each step's parts in it."""
-        x, y, h, par, by, _ = self.states()
-        parts: List[List[State]] = []
-        while par[i] >= 0:
-            j = par[i]
-            k = slice(self.steps.first[by[i]], self.steps.last[by[i]] + 1)
-            parts.append([(float(x[j] + a), float(y[j] + b), int(c)) for a, b, c in zip(
-                self.steps.dx[h[j], k], self.steps.dy[h[j], k], self.steps.to[h[j], k])])
-            i = j
-        return [(float(x[i]), float(y[i]), int(h[i]))] + [s for part in reversed(parts) for s in part]
-
-
-class _NativeTree(_Tree):
-    """The same, grown and kept in C++ (native.LIB)."""
-
-    def __init__(self, w: _Raster, steps: _Steps, x, y, h) -> None:
-        super().__init__(w, steps, x, y, h)
-        self.todo.clear()
-        self.free = native.LIB.mb_tree_free
-        x, y, h = (numpy.ascontiguousarray(v, t) for v, t in ((x, float), (y, float), (h, numpy.int64)))
-        self.tree = native.LIB.mb_tree_new(steps.native, *w.shape, *w.size, HEADINGS, KEY, BUCKET, self.seen.ctypes.data,
-                                           len(x), *(v.ctypes.data for v in (x, y, h)))
-
-    def __del__(self) -> None:
-        if getattr(self, 'tree', None) is not None:
-            self.free(self.tree)
-
-    def states(self) -> Tuple:
-        if not self.kept:  # (looked at anew after it has grown only)
-            at = (ctypes.c_void_p * 6)()
-            native.LIB.mb_tree_states(self.tree, at)
-            kinds = float, float, numpy.int16, numpy.int32, numpy.int8, float
-            self.kept = [tuple(native.view(p, self.size, t) for p, t in zip(at, kinds))]
-        return self.kept[0]
-
-    def grow(self, cost: float) -> int:
-        w, before, state = self.w, self.size, (ctypes.c_int64 * 3)()
-        while self.needs(cost):
-            check()  # (a planning stopped from outside ends here, progress.stoppable)
-            native.LIB.mb_tree_grow(self.tree, w.ok.ctypes.data, w.turns.ctypes.data, cost, GROWN, state)
-            self.kept = []
-            self.next, self.last, self.size = state
-        return self.size - before
-
-    def goals(self, w: '_Window') -> Tuple[numpy.ndarray, numpy.ndarray]:
-        which, worth = numpy.empty(self.size, numpy.int64), numpy.empty(self.size)
-        off = self.off if self.off is not None else numpy.zeros(0, bool)
-        n = native.LIB.mb_tree_goals(self.tree, *(v.ctypes.data for v in (w.stuck, w.gain, w.mine, w.blade)), w.least,
-                                     off.ctypes.data, len(off), which.ctypes.data, worth.ctypes.data)
-        return which[:n], worth[:n]
-
-    def first_in(self, cells: numpy.ndarray, done: int) -> Optional[int]:
-        i = native.LIB.mb_tree_first_in(self.tree, cells.ctypes.data, done)
-        return i if i >= 0 else None
-
-
 class Search:
     """The search: from states on to the cheapest one that's a goal, the states looked at counted."""
 
@@ -424,12 +239,12 @@ class Search:
             back.append((cost, numpy.hstack([dx[:, -2::-1], none]) - dx[:, -1:],
                          numpy.hstack([dy[:, -2::-1], none]) - dy[:, -1:],
                          numpy.hstack([to[:, -2::-1], before[:, None]])))
-        self.steps, self.back = _Steps(ways), _Steps(back)
+        self.steps, self.back = Steps(ways), Steps(back)
 
-    def tree(self, w: _Raster, x, y, h) -> _Tree:
-        return (_Tree if self.steps.native is None else _NativeTree)(w, self.steps, x, y, h)
+    def tree(self, w: _Raster, x, y, h) -> Tree:
+        return tree(w, self.steps, x, y, h)
 
-    def rim(self, w: _Window) -> Optional[_Tree]:
+    def rim(self, w: _Window) -> Optional[Tree]:
         """The states got to from where the mower turns any way (those it doesn't get back there from into w.stuck);
         None where there's no goal among those it does."""
         i, j = numpy.nonzero(w.rim)
@@ -438,12 +253,12 @@ class Search:
         at = (numpy.tile(i, len(h)).astype(float), numpy.tile(j, len(h)).astype(float), numpy.repeat(h, len(i)))
         if not len(i):
             return None
-        back = (_Tree if self.back.native is None else _NativeTree)(w, self.back, *at)
+        back = tree(w, self.back, *at)
         self.grow(back, FAR)
         w.stuck |= ~back.seen
         return self.tree(w, *at) if back.size and w.goal(*back.states()[:3]).any() else None
 
-    def grow(self, tree: _Tree, cost: float) -> None:
+    def grow(self, tree: Tree, cost: float) -> None:
         self.states -= tree.grow(cost)
 
     def leaves(self, w: _Window, s: State) -> Optional[List[State]]:
@@ -464,7 +279,7 @@ class Search:
         w.stuck[w.key(*(numpy.array([v]) for v in s))] = True
         return None
 
-    def nearest(self, w: _Window, tree: _Tree, far: float) -> Optional[Tuple[List[State], List[State]]]:
+    def nearest(self, w: _Window, tree: Tree, far: float) -> Optional[Tuple[List[State], List[State]]]:
         """The way to a goal (w.goal) at most far m away there's a way out from, and that way: of the nearest and those
         up to AHEAD further the one worth the most for its way."""
         while self.states > 0:
@@ -512,7 +327,7 @@ def _exits(kit: Kit, start: Optional[XY]):
     return zone.buffer(-kit.cfg.turn_radius, QUAD_SEGS).buffer(kit.cfg.turn_radius, QUAD_SEGS)
 
 
-def _tour(w: _Window, search: Search, tree: _Tree) -> Tuple[List[State], float]:
+def _tour(w: _Window, search: Search, tree: Tree) -> Tuple[List[State], float]:
     """In (tree: Search.rim's), from goal to goal and out again: (the states, m2 mowed), none where nothing's left to
     get to."""
     way: List[State] = []
@@ -580,7 +395,7 @@ class Ways:
         self.states = search.states
         return got
 
-    def _joined(self, w: _Raster, tree: _Tree, near: numpy.ndarray, a: Pose2D, b: Pose2D) -> Optional[List[Pose2D]]:
+    def _joined(self, w: _Raster, tree: Tree, near: numpy.ndarray, a: Pose2D, b: Pose2D) -> Optional[List[Pose2D]]:
         """The way on to b from the first of the states near that one fits from."""
         kit, r = self.kit, max(self.kit.cfg.turn_radius, 1e-3)
         x, y, h = tree.states()[:3]

@@ -9,6 +9,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy
 import shapely
 
+from . import native
 from .config import TRACK_TURN, XY, PlannerConfig
 from .drive import Drive
 from .footprint import SPIN, Footprint, swung
@@ -201,6 +202,14 @@ class Rest:
             dy = q[None, :, 1] - aa[:, None, 1] - t * dd[:, None, 1]
             yield i, dx * dx + dy * dy <= self.half * self.half
 
+    def _quick(self, lines: numpy.ndarray, q: numpy.ndarray) -> Tuple[numpy.ndarray, numpy.ndarray]:
+        """(how many of q each line covers, whether each of q is by any), in C++."""
+        lines, q = (numpy.ascontiguousarray(v, float) for v in (lines, q))
+        count, some = numpy.zeros(len(lines), numpy.int64), numpy.zeros(len(q), bool)
+        native.LIB.mb_near(lines.ctypes.data, len(lines), lines.shape[1], q.ctypes.data, len(q), self.half,
+                           count.ctypes.data, some.ctypes.data)
+        return count, some
+
     def covered(self, lines: numpy.ndarray) -> numpy.ndarray:
         """Which of the points left the blade covers on lines."""
         hit = numpy.zeros(len(self.pts), bool)
@@ -209,7 +218,9 @@ class Rest:
         lo = numpy.minimum(lines[:, :2], lines[:, 2:4]).min(0) - self.half
         hi = numpy.maximum(lines[:, :2], lines[:, 2:4]).max(0) + self.half
         near = numpy.nonzero(((self.pts >= lo) & (self.pts <= hi)).all(1))[0]
-        if len(near):
+        if len(near) and native.LIB is not None:
+            hit[near] = self._quick(lines, self.pts[near])[1]
+        elif len(near):
             got = numpy.zeros(len(near), bool)
             for _, m in self._near(lines, self.pts[near]):
                 got |= m.any(0)
@@ -218,6 +229,8 @@ class Rest:
 
     def counts(self, lines: numpy.ndarray, pts: numpy.ndarray) -> numpy.ndarray:
         """For each line on its own: how many of pts the blade covers on it."""
+        if native.LIB is not None:
+            return self._quick(lines, pts)[0]
         out = numpy.zeros(len(lines), int)
         for i, m in self._near(lines, pts):
             out[i:i + len(m)] = m.sum(1)

@@ -18,6 +18,7 @@ from shapely.geometry.polygon import orient
 from shapely.ops import nearest_points
 from shapely.prepared import prep
 
+from . import native
 from .geometry import JOIN_MITRE, polygonal, polygons
 from .progress import check
 
@@ -133,6 +134,7 @@ class TransitPlanner:
         wider = space.buffer(tolerance, 4)
         self._check = prep(wider)
         self._wider = wider if covers is not None else None  # (prep() above prepared it)
+        self._area = native.Area.of(wider)
         self._polys = list(polygons(wider))
         self._parts = [prep(p) for p in self._polys]
         self._clearance = clearance
@@ -156,6 +158,10 @@ class TransitPlanner:
             if self._wider is not None:
                 return bool(intersects_xy(self._wider, pts[0][0], pts[0][1]))
             return self._check.covers(Point(pts[0]))
+        if self._area is not None:
+            got = self._area.way(pts)
+            if got != 2:
+                return bool(got)
         if self._wider is not None:
             return bool(covers(self._wider, linestrings(numpy.asarray(pts, dtype=float))))
         return self._check.covers(LineString(pts))
@@ -164,6 +170,9 @@ class TransitPlanner:
         """is_free([p, q]) for each q of others, with shapely 2 all at once."""
         if self._wider is None or len(others) < 2:
             return [self.is_free([p, q]) for q in others]
+        got = self._area.ways(p, others) if self._area is not None else None
+        if got is not None:
+            return [bool(g) if g != 2 else self.is_free([p, q]) for g, q in zip(got, others)]
         lines = numpy.empty((len(others), 2, 2))
         lines[:, 0] = p
         lines[:, 1] = others
