@@ -8,7 +8,7 @@ import numpy
 import pytest
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
 
-from mowbite_planner import drive, loopfit, maneuvers, native, nooks, order, pursuit, strokes, transit
+from mowbite_planner import drive, loopfit, maneuvers, native, nooks, order, pursuit, strokes, trace, transit
 from mowbite_planner.config import PlannerConfig
 from mowbite_planner.footprint import Blade, Footprint
 from mowbite_planner.mathutil import Pose2D
@@ -248,6 +248,28 @@ def test_meets_near():
     assert all(v == 2 or v == (whole.distance(Point(p)) <= 0.3) for p, v in zip(pts, got)) and got.count(1) > 50
     assert near.near([(math.nan, 0.0), (1e7, 0.0)], 0.3) == bytearray([2, 2]) and near.near([], 0.3) == bytearray()
     assert native.Area.along([]) is None and native.Area.along([[(1, 1)]]) is None
+
+
+def test_chamfer():
+    """trace._chamfer: the same cut or none, at corners by the edge and by an island, on loops the body partly fits."""
+    cfg = PlannerConfig(mower_width=0.18, blade_ahead=0.17)
+    space, rnd, cuts = LAWN.buffer(-0.02), random.Random(8), 0
+    for corners in RECT, SHAPE:
+        fp = Footprint(space, corners, 0.03)
+        for k in range(150):
+            ring = LAWN.buffer(-rnd.uniform(0.2, 0.5), 1, join_style=2).exterior
+            loop = maneuvers.drive_polyline(list(ring.coords), 0.03) if k % 2 else \
+                maneuvers.drive_polyline([(0, 1), (6 - k * 0.01, 1.2), (6.2, rnd.uniform(2, 4.5))], 0.03)
+            at = numpy.concatenate([[0.0], numpy.cumsum([math.hypot(q.x - p.x, q.y - p.y)
+                                                         for p, q in zip(loop, loop[1:])])]).tolist()
+            bad = [i for i, f in enumerate(fp.fit(loop)) if not f] or [len(loop) // 2]
+            first = rnd.choice(bad)
+            args = (loop, at, first, min(len(loop) - 1, first + rnd.randint(0, 6)), 0, fp)
+            got = trace._chamfer(*args, pursuit._Inside(LAWN))
+            with python():
+                assert got == trace._chamfer(*args[:-1], Footprint(space, corners, 0.03), pursuit._Inside(LAWN))
+            cuts += got is not None
+    assert 20 < cuts < 280
 
 
 @pytest.mark.parametrize('seed', range(6))

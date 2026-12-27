@@ -8,8 +8,9 @@ driven)."""
 
 import bisect
 import math
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, Iterator, List, Optional, Sequence, Tuple
 
+import numpy
 from shapely.geometry import LineString, Point, Polygon
 from shapely.prepared import prep
 
@@ -331,6 +332,21 @@ def _blended(ring: _Ring, p: Pose2D, u: float) -> List[Pose2D]:
     return [Pose2D(a[0], a[1], math.atan2(b[1] - a[1], b[0] - a[0])) for a, b in zip(pts, pts[1:])]
 
 
+def _open(tries: List[Tuple[float, int, int]], loop: List[Pose2D], footprint, area) -> Iterator[Tuple[int, int]]:
+    """(from, to) of _chamfer's tries, those left out whose straight the body surely doesn't fit on (in C++, area:
+    native.Area of where the loops may go)."""
+    body = getattr(footprint, '_body', None)
+    if body is None or area is None or not tries:
+        yield from ((i, j) for _, i, j in tries)
+        return
+    ways, k = numpy.array([(loop[i].x, loop[i].y, loop[j].x, loop[j].y) for _, i, j in tries]), -1
+    while True:
+        k = body.chamfer(area, ways, k + 1, TRACE_STEP)
+        if k >= len(tries):
+            return
+        yield tries[k][1:]
+
+
 def _chamfer(loop: List[Pose2D], at: list, first: int, last: int, done_to: int, footprint,
              inside: Callable) -> Optional[Tuple[int, int, List[Pose2D]]]:
     """Cutting the stretch from before first to after last (indices of loop) straight where it turns a corner (the
@@ -349,7 +365,8 @@ def _chamfer(loop: List[Pose2D], at: list, first: int, last: int, done_to: int, 
 
     before = every(range(first - 1, max(done_to, bisect.bisect_left(at, at[first] - TRACE_CHAMFER)) - 1, -1))
     after = every(range(last + 1, min(len(loop), bisect.bisect_right(at, at[last] + TRACE_CHAMFER))))
-    for _, i, j in sorted((at[first] - at[i] + at[j] - at[last], i, j) for i in before for j in after):
+    tries = sorted((at[first] - at[i] + at[j] - at[last], i, j) for i in before for j in after)
+    for i, j in _open(tries, loop, footprint, getattr(inside, 'area', None)):
         p, q = loop[i], loop[j]
         d = math.hypot(q.x - p.x, q.y - p.y)
         if d < TRACE_STEP:

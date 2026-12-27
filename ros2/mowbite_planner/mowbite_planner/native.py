@@ -13,11 +13,11 @@ import sysconfig
 from array import array
 from ctypes import POINTER, c_double, c_int32, c_int64, c_uint32, c_void_p, py_object
 from itertools import chain
-from typing import Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import numpy
 
-VERSION = 6  # raised with every change of planner.cpp (what tells the code apart, remote.code_version, reads *.py only)
+VERSION = 7  # raised with every change of planner.cpp (what tells the code apart, remote.code_version, reads *.py only)
 HERE, NAME = os.path.dirname(os.path.abspath(__file__)), 'libmowbite_native.so'
 FILE = os.path.join(HERE, NAME)
 FAR = 1e6  # m
@@ -55,14 +55,18 @@ _CALLS = {
     'mb_drive_step': (c_int32, [c_void_p] * 3 + [c_int32, c_double, c_int32] + [c_double] * 4 + [_D]),
     'mb_project': (None, [c_void_p, c_void_p, c_int64] + [c_double] * 5 + [_D]),
     'mb_rounded': (c_int64, [c_void_p, c_void_p, c_void_p, c_int64, c_double, c_void_p]),
+    'mb_chamfer': (c_int64, [c_void_p, c_void_p, c_void_p, c_int64, c_int64, c_double]),
     'mb_turning': (None, [c_void_p, c_int64] + [c_double] * 3 + [c_void_p]),
     'mb_python': (c_int32, []),
 }
-# those that make Python's lists (POSES), there where it's built for the Python that runs
+# those that make or read Python's lists (POSES), there where it's built for the Python that runs
 _POSES = {
     'mb_arc': (py_object, [py_object] + [c_double] * 5 + [c_int64]),
     'mb_straight': (py_object, [py_object] + [c_double] * 5 + [c_int64]),
     'mb_extend': (py_object, [py_object, py_object, c_double]),
+    'mb_body_fits': (py_object, [c_void_p, py_object]),
+    'mb_body_fitting_of': (c_int64, [c_void_p, py_object]),
+    'mb_area_way_of': (c_int32, [c_void_p, py_object]),
 }
 
 
@@ -172,6 +176,8 @@ class Area:
 
     def way(self, pts: Sequence) -> int:
         """The way along pts ((x, y), one after the other)."""
+        if POSES is not None:
+            return POSES.mb_area_way_of(self.at, pts)
         flat = array('d', chain.from_iterable(pts))
         return LIB.mb_area_way(self.at, flat.buffer_info()[0], len(pts)) if len(flat) == 2 * len(pts) else 2
 
@@ -234,8 +240,18 @@ class Body:
             LIB.mb_body_fit(self.at, flat.buffer_info()[0], n, ctypes.addressof(ctypes.c_char.from_buffer(out)))
         return out
 
+    def fits(self, poses: Sequence) -> Optional[List[bool]]:
+        """The same as True and False, None where it's not to say of one of them (or not built for this Python)."""
+        return POSES.mb_body_fits(self.at, poses) if POSES is not None else None
+
+    def chamfer(self, area: 'Area', ways: numpy.ndarray, first: int, step: float) -> int:
+        """The first of the straight ways (x, y, x, y) from first on that it may fit on in area (trace._chamfer)."""
+        return LIB.mb_chamfer(self.at, area.at, ways.ctypes.data, first, len(ways), step)
+
     def fitting(self, poses: Sequence) -> int:
         """At how many of poses before the first where it doesn't, -1 where that's not to say."""
+        if POSES is not None:
+            return POSES.mb_body_fitting_of(self.at, poses)
         flat = array('d', chain.from_iterable(poses))
         if len(flat) != 3 * len(poses):
             raise ValueError('poses are (x, y, yaw)')

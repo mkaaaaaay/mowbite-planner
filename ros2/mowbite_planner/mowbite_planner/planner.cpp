@@ -17,7 +17,7 @@
 #include <map>
 #include <vector>
 
-extern "C" int32_t mb_version() { return 6; }
+extern "C" int32_t mb_version() { return 7; }
 
 // --- nooks.py: the search's tree ------------------------------------------------------------------------------------
 
@@ -1018,6 +1018,28 @@ int64_t mb_rounded(void* body, void* area, const double* tries, int64_t n, doubl
   return n;
 }
 
+// trace._chamfer: of the n straight ways (x, y, x, y) from `from` on the first the body fits on (facing along it) in
+// area, or where that's too close to say, n: none. step: how far apart its poses are.
+int64_t mb_chamfer(void* body, void* area, const double* ways, int64_t from, int64_t n, double step) {
+  const Area& in = *static_cast<Area*>(area);
+  for (int64_t k = from; k < n; ++k) {
+    const double *w = ways + 4 * k, dx = w[2] - w[0], dy = w[3] - w[1];
+    const double parts = std::hypot(dx, dy) / step, h = std::atan2(dy, dx);
+    if (parts < 1.0 - 1e-6) continue;
+    if (!(parts < 1e6) || std::fabs(parts - std::nearbyint(parts)) < 1e-6) return k;  // (how many: Python's to say)
+    const int64_t many = int64_t(parts);
+    bool fits = true;
+    for (int64_t m = 0; m <= many && fits; ++m) {
+      const double t = double(m) / double(many), p[3] = {w[0] + dx * t, w[1] + dy * t, h};
+      uint8_t one;
+      mb_body_fit(body, p, 1, &one);
+      fits = one != NO && (m == 0 || in.has(p[0], p[1]) != NO);
+    }
+    if (fits) return k;
+  }
+  return n;
+}
+
 // --- drive.py: turning ----------------------------------------------------------------------------------------------
 
 // Which of the poses (x, y, yaw) lie on a turn: the way turns by `least` at least within win before and after.
@@ -1095,8 +1117,8 @@ PyObject* mb_straight(PyObject* kind, double x0, double y0, double x1, double y1
   return out;
 }
 
-static bool place_of(PyObject* p, double* at) {
-  for (int k = 0; k < 2; ++k) {
+static bool place_of(PyObject* p, double* at, int count = 2) {
+  for (int k = 0; k < count; ++k) {
     if (PyTuple_Check(p) && PyTuple_GET_SIZE(p) > k) {
       at[k] = PyFloat_AsDouble(PyTuple_GET_ITEM(p, k));
     } else {
@@ -1108,6 +1130,46 @@ static bool place_of(PyObject* p, double* at) {
     if (at[k] == -1.0 && PyErr_Occurred()) return false;
   }
   return true;
+}
+
+// The first `count` numbers of each of a sequence of tuples, one after the other; false: a Python error.
+static bool numbers_of(PyObject* rows, int count, std::vector<double>& out) {
+  PyObject* seq = PySequence_Fast(rows, "a sequence");
+  if (!seq) return false;
+  const Py_ssize_t n = PySequence_Fast_GET_SIZE(seq);
+  out.resize(size_t(n) * size_t(count));
+  bool ok = true;
+  for (Py_ssize_t k = 0; ok && k < n; ++k)
+    ok = place_of(PySequence_Fast_GET_ITEM(seq, k), &out[size_t(k * count)], count);
+  Py_DECREF(seq);
+  return ok;
+}
+
+// mb_body_fit of a list of poses: a list of True and False, None where one is too close to say.
+PyObject* mb_body_fits(void* body, PyObject* poses) {
+  std::vector<double> p;
+  if (!numbers_of(poses, 3, p)) return nullptr;
+  std::vector<uint8_t> got(p.size() / 3);
+  mb_body_fit(body, p.data(), int64_t(got.size()), got.data());
+  if (std::find(got.begin(), got.end(), uint8_t(UNSURE)) != got.end()) Py_RETURN_NONE;
+  PyObject* out = PyList_New(Py_ssize_t(got.size()));
+  for (size_t k = 0; out && k < got.size(); ++k) {
+    PyObject* one = got[k] == YES ? Py_True : Py_False;
+    Py_INCREF(one);
+    PyList_SET_ITEM(out, Py_ssize_t(k), one);
+  }
+  return out;
+}
+
+// mb_body_fitting of a list of poses, mb_area_way of a list of points.
+int64_t mb_body_fitting_of(void* body, PyObject* poses) {
+  std::vector<double> p;
+  return numbers_of(poses, 3, p) ? mb_body_fitting(body, p.data(), int64_t(p.size() / 3)) : -1;
+}
+
+int32_t mb_area_way_of(void* area, PyObject* pts) {
+  std::vector<double> p;
+  return numbers_of(pts, 2, p) ? mb_area_way(area, p.data(), int64_t(p.size() / 2)) : 2;
 }
 
 // extend: poses put onto the list out, of two within `same` of each other the later one only.

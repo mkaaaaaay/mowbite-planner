@@ -471,6 +471,9 @@ class Footprint:
     def _fit(self, poses: List[Tuple[float, float, float]]) -> List[bool]:
         # (fit of each (x, y, yaw), none twice)
         if self._body is not None:
+            said = self._body.fits(poses)
+            if said is not None:
+                return said
             got = self._body.fit(poses)
             if 2 not in got:
                 return [g == 1 for g in got]
