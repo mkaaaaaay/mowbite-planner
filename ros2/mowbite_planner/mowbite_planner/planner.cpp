@@ -12,11 +12,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <map>
 #include <vector>
 
-extern "C" int32_t mb_version() { return 3; }
+extern "C" int32_t mb_version() { return 4; }
 
 // --- nooks.py: the search's tree ------------------------------------------------------------------------------------
 
@@ -315,6 +316,11 @@ struct Edge { double x1, y1, x2, y2; };
 struct Pt { double x, y; };
 
 // The edges of an area, looked up by place.
+// The side of the squares w by h m is looked at in: least, more where that'd be more than most of them.
+double side_of(double w, double h, double least, double most) {
+  return std::max({least, std::sqrt(w * h / most), std::max(w, h) / most});
+}
+
 class Area {
  public:
   Area(const double* e, int64_t count) {
@@ -330,10 +336,11 @@ class Area {
       y1 = std::max(y1, std::max(g.y1, g.y2));
     }
     if (edges_.empty()) x0_ = y0_ = x1 = y1 = 0.0;
-    x0_ -= SIDE;
-    y0_ -= SIDE;
-    nx_ = int64_t((x1 - x0_) / SIDE) + 2;
-    ny_ = int64_t((y1 - y0_) / SIDE) + 2;
+    side_ = side_of(x1 - x0_, y1 - y0_, 0.2, 5e5);
+    x0_ -= side_;
+    y0_ -= side_;
+    nx_ = int64_t((x1 - x0_) / side_) + 2;
+    ny_ = int64_t((y1 - y0_) / side_) + 2;
     rows_.resize(size_t(ny_));
     cells_.resize(size_t(nx_ * ny_));
     for (size_t k = 0; k < edges_.size(); ++k) {
@@ -344,8 +351,8 @@ class Area {
         // (the columns the edge is in on this row)
         double lo = std::min(g.x1, g.x2), hi = std::max(g.x1, g.x2);
         if (std::fabs(g.y2 - g.y1) > 1e-6) {
-          const double t1 = (y0_ + double(j) * SIDE - 1e-6 - g.y1) / (g.y2 - g.y1);
-          const double t2 = (y0_ + double(j + 1) * SIDE + 1e-6 - g.y1) / (g.y2 - g.y1);
+          const double t1 = (y0_ + double(j) * side_ - 1e-6 - g.y1) / (g.y2 - g.y1);
+          const double t2 = (y0_ + double(j + 1) * side_ + 1e-6 - g.y1) / (g.y2 - g.y1);
           const double u = g.x1 + std::min(std::max(t1, 0.0), 1.0) * (g.x2 - g.x1);
           const double v = g.x1 + std::min(std::max(t2, 0.0), 1.0) * (g.x2 - g.x1);
           lo = std::min(u, v);
@@ -437,8 +444,8 @@ class Area {
   void bounds(double* b) const {
     b[0] = x0_;
     b[1] = y0_;
-    b[2] = x0_ + double(nx_) * SIDE;
-    b[3] = y0_ + double(ny_) * SIDE;
+    b[2] = x0_ + double(nx_) * side_;
+    b[3] = y0_ + double(ny_) * side_;
   }
 
   // Whether the straight way from a to b lies in it.
@@ -454,8 +461,8 @@ class Area {
     for (int64_t j = std::max<int64_t>(row(y0 - 1e-6), 0); j <= std::min(row(y1 + 1e-6), ny_ - 1); ++j) {
       double lo = x0, hi = x1;  // (the columns it's in on this row)
       if (std::fabs(dy) > 1e-6) {
-        const double t1 = std::min(std::max((y0_ + double(j) * SIDE - 1e-6 - a.y) / dy, 0.0), 1.0);
-        const double t2 = std::min(std::max((y0_ + double(j + 1) * SIDE + 1e-6 - a.y) / dy, 0.0), 1.0);
+        const double t1 = std::min(std::max((y0_ + double(j) * side_ - 1e-6 - a.y) / dy, 0.0), 1.0);
+        const double t2 = std::min(std::max((y0_ + double(j + 1) * side_ + 1e-6 - a.y) / dy, 0.0), 1.0);
         lo = std::min(a.x + t1 * dx, a.x + t2 * dx);
         hi = std::max(a.x + t1 * dx, a.x + t2 * dx);
       }
@@ -480,9 +487,9 @@ class Area {
   }
 
  private:
-  static constexpr double SIDE = 0.2;
-  int64_t row(double y) const { return int64_t(std::floor((y - y0_) / SIDE)); }
-  int64_t col(double x) const { return int64_t(std::floor((x - x0_) / SIDE)); }
+  double side_;  // of its squares, m
+  int64_t row(double y) const { return int64_t(std::floor((y - y0_) / side_)); }
+  int64_t col(double x) const { return int64_t(std::floor((x - x0_) / side_)); }
   std::vector<Edge> edges_;
   double x0_, y0_;
   int64_t nx_, ny_;
@@ -520,26 +527,28 @@ std::vector<Pt> hull(std::vector<Pt> p) {
 // (YES), out of it (NO), or it depends (UNSURE); looked at when it's first asked about.
 class Quick {
  public:
-  Quick(const Area& area, double r) : area_(area), r_(r + SIDE * 0.7072 + 1e-6) {
+  Quick(const Area& area, double r) : area_(area) {
     area.bounds(b_);
-    nx_ = int64_t((b_[2] - b_[0]) / SIDE) + 1;
-    ny_ = int64_t((b_[3] - b_[1]) / SIDE) + 1;
+    side_ = side_of(b_[2] - b_[0], b_[3] - b_[1], 0.1, 4e6);
+    r_ = r + side_ * 0.7072 + 1e-6;
+    nx_ = int64_t((b_[2] - b_[0]) / side_) + 1;
+    ny_ = int64_t((b_[3] - b_[1]) / side_) + 1;
     known_.assign(size_t(nx_ * ny_), 3);
   }
 
   Answer operator()(double x, double y) {
-    const double i = std::floor((x - b_[0]) / SIDE), j = std::floor((y - b_[1]) / SIDE);
+    const double i = std::floor((x - b_[0]) / side_), j = std::floor((y - b_[1]) / side_);
     if (!(i >= 0.0 && j >= 0.0 && i < double(nx_) && j < double(ny_))) return UNSURE;
     uint8_t& k = known_[size_t(int64_t(j) * nx_ + int64_t(i))];
     if (k == 3) {
-      const double cx = b_[0] + (i + 0.5) * SIDE, cy = b_[1] + (j + 0.5) * SIDE;
+      const double cx = b_[0] + (i + 0.5) * side_, cy = b_[1] + (j + 0.5) * side_;
       k = area_.clear(cx, cy, r_) ? area_.has(cx, cy) : UNSURE;
     }
     return Answer(k);
   }
 
  private:
-  static constexpr double SIDE = 0.1;
+  double side_;  // of its squares, m
   const Area& area_;
   double r_, b_[4];
   int64_t nx_, ny_;
@@ -584,7 +593,11 @@ extern "C" {
 
 void* mb_body_new(const double* edges, int64_t count, const double* corners, int32_t n, const double* over,
                   int64_t overs, double ahead, double left, double turn) {
-  return new Body(edges, count, corners, n, over, overs, ahead, left, turn);
+  try {
+    return new Body(edges, count, corners, n, over, overs, ahead, left, turn);
+  } catch (const std::exception&) {  // (no memory: Python and GEOS then)
+    return nullptr;
+  }
 }
 
 void mb_body_free(void* b) { delete static_cast<Body*>(b); }
@@ -645,7 +658,13 @@ int32_t mb_body_turns(void* body, double x, double y, const double* yaws, int64_
 
 // --- an area (native.Area): points and ways in it ------------------------------------------------------------------
 
-void* mb_area_new(const double* edges, int64_t count) { return new Area(edges, count); }
+void* mb_area_new(const double* edges, int64_t count) {
+  try {
+    return new Area(edges, count);
+  } catch (const std::exception&) {  // (no memory: Python and GEOS then)
+    return nullptr;
+  }
+}
 
 void mb_area_free(void* a) { delete static_cast<Area*>(a); }
 

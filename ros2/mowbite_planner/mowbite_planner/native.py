@@ -17,9 +17,10 @@ from typing import Optional, Sequence
 
 import numpy
 
-VERSION = 3  # raised with every change of planner.cpp (what tells the code apart, remote.code_version, reads *.py only)
+VERSION = 4  # raised with every change of planner.cpp (what tells the code apart, remote.code_version, reads *.py only)
 HERE, NAME = os.path.dirname(os.path.abspath(__file__)), 'libmowbite_native.so'
 FILE = os.path.join(HERE, NAME)
+FAR = 1e6  # m
 # (no fused multiply-adds, no sincos() for sin() and cos(): other bits than Python's)
 FLAGS = ('-std=c++14', '-O2', '-fPIC', '-shared', '-ffp-contract=off', '-fno-builtin-sin', '-fno-builtin-cos')
 
@@ -120,7 +121,7 @@ def view(at: int, count: int, dtype) -> numpy.ndarray:
 
 
 def edges(geom) -> Optional[numpy.ndarray]:
-    """x1, y1, x2, y2 of every edge of a Polygon or MultiPolygon, None for anything else."""
+    """x1, y1, x2, y2 of every edge of a Polygon or MultiPolygon, None for anything else (or as far out as FAR)."""
     if geom.geom_type not in ('Polygon', 'MultiPolygon') or geom.is_empty:
         return None
     out = []
@@ -128,7 +129,8 @@ def edges(geom) -> Optional[numpy.ndarray]:
         for ring in (p.exterior, *p.interiors):
             c = numpy.asarray(ring.coords)[:, :2]
             out.append(numpy.hstack([c[:-1], c[1:]]))
-    return numpy.ascontiguousarray(numpy.vstack(out), float)
+    got = numpy.ascontiguousarray(numpy.vstack(out), float)
+    return got if (abs(got) < FAR).all() else None
 
 
 class Area:
@@ -196,6 +198,8 @@ class Body:
         """For each (x, y, yaw) 1 (it fits), 0 or 2 (not to say)."""
         n, out = len(poses), bytearray(len(poses))
         flat = array('d', chain.from_iterable(poses))
+        if n and len(flat) != 3 * n:
+            raise ValueError('poses are (x, y, yaw)')
         if n:
             LIB.mb_body_fit(self.at, flat.buffer_info()[0], n, ctypes.addressof(ctypes.c_char.from_buffer(out)))
         return out
@@ -203,6 +207,8 @@ class Body:
     def fitting(self, poses: Sequence) -> int:
         """At how many of poses before the first where it doesn't, -1 where that's not to say."""
         flat = array('d', chain.from_iterable(poses))
+        if len(flat) != 3 * len(poses):
+            raise ValueError('poses are (x, y, yaw)')
         return LIB.mb_body_fitting(self.at, flat.buffer_info()[0], len(poses))
 
     def turns(self, x: float, y: float, yaws: Sequence[float], back: Optional[Sequence[float]]) -> Optional[bool]:

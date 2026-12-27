@@ -192,3 +192,23 @@ def test_build(tmp_path, monkeypatch):
     monkeypatch.delenv('CXX')
     monkeypatch.setenv('PATH', str(tmp_path))
     assert native.build(str(tmp_path)) == 'no C++ compiler'
+
+
+def test_odd():
+    """Areas far apart, out of all bounds or with numbers that aren't any, poses and ways like that: the same answers
+    as in Python, or left to it."""
+    far = LAWN.union(Polygon([(5000, 5000), (5009, 5000), (5009, 5009), (5000, 5009)]))
+    thin = Polygon([(0, 0), (9000, 0.001), (9000, 0.5), (0, 0.5)])
+    nan, inf = math.nan, math.inf
+    ends = [(5, 5), (5004, 5004), (2500, 2500), (1e5, 3), (-1e9, 1e9), (1e300, 0)]
+    for area in (far, thin):
+        quick, ways = transit.TransitPlanner(area), [[a, b] for a in ends for b in ends]
+        with python():
+            plain = transit.TransitPlanner(area)
+        assert quick._area is not None and [quick.is_free(w) for w in ways] == [plain.is_free(w) for w in ways]
+        body = native.Body.of(area, RECT, None)
+        assert list(body.fit([(5, 5, 0.0), (nan, 5, 0), (5, inf, 0), (5, 5, nan), (1e300, 1, 1)]))[1:] == [2] * 4
+        assert native.Area.of(area).way([(nan, 1), (2, 2)]) == 2
+    assert native.Area.of(Polygon([(0, 0), (1e7, 0), (0, 1e7)])) is None
+    with pytest.raises(ValueError):
+        native.Body.of(LAWN, RECT, None).fit([(1, 2)])
