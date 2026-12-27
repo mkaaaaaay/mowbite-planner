@@ -13,11 +13,11 @@ import sysconfig
 from array import array
 from ctypes import POINTER, c_double, c_int32, c_int64, c_uint32, c_void_p, py_object
 from itertools import chain
-from typing import Optional, Sequence
+from typing import Optional, Sequence, Tuple
 
 import numpy
 
-VERSION = 4  # raised with every change of planner.cpp (what tells the code apart, remote.code_version, reads *.py only)
+VERSION = 6  # raised with every change of planner.cpp (what tells the code apart, remote.code_version, reads *.py only)
 HERE, NAME = os.path.dirname(os.path.abspath(__file__)), 'libmowbite_native.so'
 FILE = os.path.join(HERE, NAME)
 FAR = 1e6  # m
@@ -48,9 +48,13 @@ _CALLS = {
     'mb_area_has': (c_int32, [c_void_p, c_double, c_double]),
     'mb_area_way': (c_int32, [c_void_p, c_void_p, c_int64]),
     'mb_area_ways': (None, [c_void_p, c_double, c_double, c_void_p, c_int64, c_void_p]),
+    'mb_area_meets': (c_int32, [c_void_p, c_void_p, c_int64]),
+    'mb_area_near': (None, [c_void_p, c_void_p, c_int64, c_double, c_void_p]),
+    'mb_order': (None, [c_int32] + [c_void_p] * 4 + [c_int64, c_void_p, c_void_p]),
     'mb_near': (None, [c_void_p, c_int64, c_int64, c_void_p, c_int64, c_double, c_void_p, c_void_p]),
     'mb_drive_step': (c_int32, [c_void_p] * 3 + [c_int32, c_double, c_int32] + [c_double] * 4 + [_D]),
     'mb_project': (None, [c_void_p, c_void_p, c_int64] + [c_double] * 5 + [_D]),
+    'mb_rounded': (c_int64, [c_void_p, c_void_p, c_void_p, c_int64, c_double, c_void_p]),
     'mb_turning': (None, [c_void_p, c_int64] + [c_double] * 3 + [c_void_p]),
     'mb_python': (c_int32, []),
 }
@@ -98,7 +102,8 @@ def build(folder: str = HERE) -> str:
     # (the C++ library linked in where there is one to: an image may come without)
     for more in (('-static-libstdc++', '-static-libgcc'), ()):
         try:
-            done = subprocess.run([cxx, *FLAGS, *more, '-I' + sysconfig.get_paths()['include'], os.path.join(HERE, 'planner.cpp'), '-o', into + '.new'],
+            done = subprocess.run([cxx, *FLAGS, *more, '-I' + sysconfig.get_paths()['include'],
+                                   os.path.join(HERE, 'planner.cpp'), '-o', into + '.new'],
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
             why = done.stdout.decode(errors='replace')[-2000:] or 'it failed' if done.returncode else \
                 '' if _load(into + '.new') is not None else 'built, but it does not load'
@@ -138,9 +143,19 @@ class Area:
 
     def __init__(self, geom) -> None:
         self.at, self.free = None, LIB.mb_area_free
-        sides = edges(geom)
+        sides = edges(geom) if hasattr(geom, 'geom_type') else geom
         if sides is not None:
             self.at = LIB.mb_area_new(sides.ctypes.data, len(sides))
+
+    @classmethod
+    def along(cls, lines: Sequence) -> Optional['Area']:
+        """Of lines ((x, y), one after the other) in place of an area's edges, for near() alone."""
+        if LIB is None:
+            return None
+        ways = [numpy.array(line, float).reshape(-1, 2) for line in lines]
+        sides = numpy.ascontiguousarray(numpy.vstack([numpy.hstack([w[:-1], w[1:]]) for w in ways] or
+                                                     [numpy.zeros((0, 4))]))
+        return cls.of(sides) if len(sides) and (abs(sides) < FAR).all() else None
 
     @classmethod
     def of(cls, geom) -> Optional['Area']:
@@ -159,6 +174,21 @@ class Area:
         """The way along pts ((x, y), one after the other)."""
         flat = array('d', chain.from_iterable(pts))
         return LIB.mb_area_way(self.at, flat.buffer_info()[0], len(pts)) if len(flat) == 2 * len(pts) else 2
+
+    def meets(self, pts: Sequence) -> int:
+        """Whether any of the way along pts lies in it."""
+        flat = array('d', chain.from_iterable(pts))
+        return LIB.mb_area_meets(self.at, flat.buffer_info()[0], len(pts)) if len(flat) == 2 * len(pts) else 2
+
+    def near(self, pts: Sequence, r: float) -> bytearray:
+        """For each of pts whether it's within r of its edges."""
+        flat, out = array('d', chain.from_iterable(pts)), bytearray(len(pts))
+        if len(flat) != 2 * len(pts):
+            raise ValueError('points are (x, y)')
+        if pts:
+            LIB.mb_area_near(self.at, flat.buffer_info()[0], len(pts), r,
+                             ctypes.addressof(ctypes.c_char.from_buffer(out)))
+        return out
 
     def ways(self, p: Sequence[float], others: Sequence) -> Optional[bytearray]:
         """The straight ways from p to each of others."""
@@ -210,6 +240,15 @@ class Body:
         if len(flat) != 3 * len(poses):
             raise ValueError('poses are (x, y, yaw)')
         return LIB.mb_body_fitting(self.at, flat.buffer_info()[0], len(poses))
+
+    def rounded(self, area: 'Area', tries: Sequence, step: float) -> Tuple[int, bool]:
+        """The first of the tries (x, y, yaw, x, y, yaw, radius, turning at most) whose way (maneuvers.dubins' with
+        loops False) it fits on in area (how many there are: none), False where that's too close to say."""
+        flat, sure = array('d', chain.from_iterable(tries)), ctypes.c_int32()
+        if len(flat) != 8 * len(tries):
+            raise ValueError('tries are two poses, a radius and an angle')
+        return LIB.mb_rounded(self.at, area.at, flat.buffer_info()[0], len(tries), step, ctypes.addressof(sure)), \
+            bool(sure.value)
 
     def turns(self, x: float, y: float, yaws: Sequence[float], back: Optional[Sequence[float]]) -> Optional[bool]:
         """Turning on the spot from each of yaws to the next anywhere from (x, y) to back from there (None: at each of

@@ -6,9 +6,9 @@ import random
 
 import numpy
 import pytest
-from shapely.geometry import Point, Polygon
+from shapely.geometry import LineString, MultiLineString, Point, Polygon
 
-from mowbite_planner import drive, maneuvers, native, nooks, pursuit, strokes, transit
+from mowbite_planner import drive, loopfit, maneuvers, native, nooks, order, pursuit, strokes, transit
 from mowbite_planner.config import PlannerConfig
 from mowbite_planner.footprint import Blade, Footprint
 from mowbite_planner.mathutil import Pose2D
@@ -192,6 +192,77 @@ def test_build(tmp_path, monkeypatch):
     monkeypatch.delenv('CXX')
     monkeypatch.setenv('PATH', str(tmp_path))
     assert native.build(str(tmp_path)) == 'no C++ compiler'
+
+
+def test_rounded():
+    """The same ways round (LoopFits._first_rounded): the first of the tries that fits, from and to poses at random and
+    along the edges."""
+    class Loops(loopfit.LoopFits):
+        def __init__(self):
+            self.footprint, self.area, self.step = Footprint(LAWN, RECT), transit.TransitPlanner(LAWN), 0.1
+    quick = Loops()
+    with python():
+        plain = Loops()
+    assert quick.footprint._body is not None and plain.footprint._body is None
+    rnd, line, poses = random.Random(6), LAWN.buffer(-0.3).exterior, []
+    for k in range(int(line.length / 0.1)):
+        p, q = line.interpolate(0.1 * k), line.interpolate(0.1 * k + 0.05)
+        poses.append(Pose2D(p.x, p.y, math.atan2(q.y - p.y, q.x - p.x)))
+    found = 0
+    for k in range(400):
+        tries = []
+        for _ in range(rnd.choice((1, 5, 30))):
+            j = rnd.randrange(len(poses) - 31)
+            tries.append((j, j + rnd.randrange(2, 30), rnd.choice((1.0, 0.75, 0.5, 0.35, 0.25)), rnd.uniform(0, 5)))
+        if k % 2:  # (anywhere)
+            poses[tries[0][0]] = Pose2D(rnd.uniform(1, 8), rnd.uniform(1, 7), rnd.uniform(-4, 4))
+        want = plain._first_rounded(poses, iter(tries))
+        assert quick._first_rounded(poses, iter(tries)) == want
+        found += want is not None
+        for t in tries:  # (nor does the C++ alone say no where one fits)
+            one = [(*poses[t[0]], *poses[t[1]], *t[2:])]
+            at, sure = quick.footprint._body.rounded(quick.area._area, one, 0.1)
+            assert not sure or (at == 0) == (plain._rounded(poses, [t]) is not None)
+    assert 50 < found < 390
+
+
+def test_meets_near():
+    """Ways that get into an area (along its edge too: GEOS says then), points within r of lines."""
+    area, rnd, said = native.Area.of(LAWN), random.Random(3), []
+    ring = LAWN.exterior
+    for k in range(3000):
+        a, b = ((rnd.uniform(-2, 14), rnd.uniform(-2, 11)) for _ in range(2))
+        if k % 3 == 0:  # (from its edge out, or along it)
+            p, q = ring.interpolate(k * 0.01), ring.interpolate(k * 0.01 + 0.3)
+            a, b = (p.x, p.y), (q.x, q.y) if k % 2 else b
+        way = [a, b, (b[0] + 0.5, b[1])][:2 + k % 2]
+        got = area.meets(way)
+        said.append(got)
+        assert got == 2 or got == LAWN.intersects(LineString(way))
+    assert said.count(0) > 200 and said.count(1) > 300 and 0 < said.count(2) < 1100
+    lines = [list(ring.coords), [(1, 1), (1, 1), (2, 1.5)], [(20, 20), (20, 21)]]
+    whole, near = MultiLineString([lines[0], [(1, 1), (2, 1.5)], lines[2]]), native.Area.along(lines)
+    pts = [(rnd.uniform(-2, 22), rnd.uniform(-2, 22)) for _ in range(3000)] + [(20.3, 20.5), (1, 1), (20, 21.3)]
+    got = near.near(pts, 0.3)
+    assert got[-3] == 2 and got[-2] == 1 and got.count(2) < 4
+    assert all(v == 2 or v == (whole.distance(Point(p)) <= 0.3) for p, v in zip(pts, got)) and got.count(1) > 50
+    assert near.near([(math.nan, 0.0), (1e7, 0.0)], 0.3) == bytearray([2, 2]) and near.near([], 0.3) == bytearray()
+    assert native.Area.along([]) is None and native.Area.along([[(1, 1)]]) is None
+
+
+@pytest.mark.parametrize('seed', range(6))
+def test_order(seed):
+    """The same order and ways, with ties, no way (inf) and few tries too."""
+    rnd = random.Random(seed)
+    for n in (2, 3, 9, 14):
+        ks = [rnd.randint(1, 4) for _ in range(n)]
+        cost = (lambda: rnd.choice((1.0, 2.0, 3.0, math.inf))) if seed % 2 else lambda: rnd.uniform(0, 9)
+        links = {(i, a, j, b): cost() for i in range(n) for a in range(ks[i]) for j in range(n) for b in range(ks[j])}
+        start, end = ([[rnd.uniform(0, 3) if seed % 3 else 0.0 for _ in range(k)] for k in ks] for _ in range(2))
+        for budget, last in ((1, None), (7, n - 1), (4000, None)):
+            got = order.best_order(start, lambda *at: links[at], end, budget=budget, last=last)
+            with python():
+                assert got == order.best_order(start, lambda *at: links[at], end, budget=budget, last=last)
 
 
 def test_odd():

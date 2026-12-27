@@ -4,12 +4,14 @@ import functools
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import numpy
 from shapely.geometry import LineString, MultiLineString, Polygon
 
 from .config import PERIMETER, SWEPT_PIECE, SWEPT_SLACK, TRANSIT, TURN, XY, CoveragePlan, PlannerConfig, SegmentInfo
 from .footprint import BLADE_SLACK, SPIN, SPIN_BACK, Blade, Footprint
-from .geometry import union
+from .geometry import polygons, union
 from .mathutil import Pose2D, angle_diff, normalize_angle
+from .pool import beside
 from .progress import check
 from .space import loop_footprint
 
@@ -38,8 +40,9 @@ def blade(cfg: PlannerConfig, *runs: Sequence[Pose2D], whole: bool = False):
                p.y + ahead * math.sin(p.yaw) + off * math.cos(p.yaw)) for p in poses] for poses in runs]
     if whole:
         # (straight runs of poses one straight line each first, where the pieces are cut)
-        got = union(_swept(tuple(piece), half) for line in lines
-                    for piece in _pieces(list(LineString(line).simplify(0.0).coords), SWEPT_PIECE, 2.0 * half))
+        got = union(beside(functools.partial(_swept, half), [
+            tuple(piece) for line in lines
+            for piece in _pieces(list(LineString(line).simplify(0.0).coords), SWEPT_PIECE, 2.0 * half)]))
     else:
         got = (LineString(lines[0]) if len(lines) == 1 else MultiLineString(lines)).buffer(half, 4) if lines else \
             Polygon()
@@ -50,9 +53,56 @@ def blade(cfg: PlannerConfig, *runs: Sequence[Pose2D], whole: bool = False):
 
 
 @functools.lru_cache(maxsize=BLADES_KEPT)
-def _swept(piece: Tuple[XY, ...], half: float):
+def _swept(half: float, piece: Tuple[XY, ...]):
     """half round a line (kept: most of a path's pieces come again and again as it's completed)."""
     return LineString(piece).buffer(half, 4)
+
+
+def sections(poses: List[Pose2D], infos: Sequence[SegmentInfo]) -> List[List[Pose2D]]:
+    """The poses section by section, those of more than one."""
+    bounds = [info.start for k, info in enumerate(infos) if k == 0 or info.section != infos[k - 1].section]
+    bounds.append(len(poses))
+    return [poses[a:b] for a, b in zip(bounds, bounds[1:]) if b - a > 1]
+
+
+def blade_ways(cfg: PlannerConfig, poses: Sequence[Pose2D]) -> numpy.ndarray:
+    """From where to where (x0, y0, x1, y1) the blade goes from each of the poses to the next."""
+    x, y, yaw = numpy.array(poses, float).reshape(-1, 3).T
+    c, s = numpy.cos(yaw), numpy.sin(yaw)
+    at = numpy.stack([x + cfg.blade_ahead * c - cfg.blade_offset * s,
+                      y + cfg.blade_ahead * s + cfg.blade_offset * c], 1)
+    return numpy.hstack([at[:-1], at[1:]])
+
+
+def left_more(cfg: PlannerConfig, old: List[List[Pose2D]], new: List[List[Pose2D]], free) -> float:
+    """How much more of free the blade leaves driving new than old (< 0: less), m2 (runs of poses), from where they
+    differ: what it mows on the ways only one of them has, but for what it does on those of the other or of both. To
+    0.001 of the same worked out from all of both (its round corners aren't quite round)."""
+    half, runs, last = 0.5 * cfg.mower_width, [], []
+    for sections_of in old, new:  # (each way from one place of the blade to the next, where a section's last one is)
+        ways = [numpy.zeros((0, 4))]
+        for run in sections_of:
+            ways.append(blade_ways(cfg, run))
+        runs.append(numpy.vstack(ways))
+        last.append(numpy.cumsum([len(w) for w in ways]) - 1)
+    marks = [numpy.ascontiguousarray(way).view('V32').ravel() for way in runs]
+    both = [numpy.isin(marks[k], marks[1 - k]) for k in (0, 1)]
+
+    def swept(k: int, on: numpy.ndarray) -> Any:  # (those of its ways, those one after the other in one)
+        at = numpy.nonzero(on)[0]
+        cuts = numpy.nonzero((numpy.diff(at) > 1) | numpy.isin(at[:-1], last[k]))[0] + 1
+        return union(LineString(numpy.vstack([runs[k][part, :2], runs[k][part[-1:], 2:]])).buffer(half, 4)
+                     for part in numpy.split(at, cuts) if len(part))
+
+    gone, come = swept(0, ~both[0]), swept(1, ~both[1])
+    left, less = gone.intersection(free).difference(come), come.intersection(free).difference(gone)
+    way, near = runs[1], numpy.zeros(len(runs[1]), bool)  # (near: of both, by a piece of those)
+    lo, hi = numpy.minimum(way[:, :2], way[:, 2:]) - half, numpy.maximum(way[:, :2], way[:, 2:]) + half
+    for piece in [*polygons(left), *polygons(less)]:
+        x0, y0, x1, y1 = piece.bounds
+        near |= (lo[:, 0] <= x1) & (hi[:, 0] >= x0) & (lo[:, 1] <= y1) & (hi[:, 1] >= y0)
+    mowed = swept(1, near & both[1])
+    return left.difference(mowed).area - less.difference(mowed).area
 
 
 def plan_footprint(plan: CoveragePlan, blade: bool = True) -> Optional[Footprint]:

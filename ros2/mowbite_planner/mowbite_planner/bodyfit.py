@@ -7,6 +7,7 @@ import hashlib
 import math
 from typing import Any, Dict, Iterator, List, Optional, Protocol, Sequence, Set, Tuple
 
+import numpy
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points
 from shapely.prepared import prep
@@ -19,7 +20,7 @@ from .geometry import QUAD_SEGS, subtract, union
 from .maneuvers import CORNER_ANGLE, dubins, join, path_length, same_position, sample_arc, sample_straight
 from .mathutil import Pose2D, angle_diff, normalize_angle
 from .objective import EARLIER_LEFT
-from .sweep import on_recorded
+from .sweep import blade_ways, on_recorded
 from .transit import TransitPlanner
 
 
@@ -191,7 +192,11 @@ def _fit_body(route: BodyRoute, poses: List[Pose2D],
     budget = max(FIT_TRIES, int(FIT_TRIES_M * fp.space.length))
     cap = [budget]  # (more for the way to the start and the one from the end, see lead())
     turns: Dict[Tuple[float, ...], bool] = {}  # fits_turn where and which way, rounded (ways share their corner)
-    drives: Dict[tuple, Optional[List[Pose2D]]] = {}  # drive_on's drives (places close by try the same ones)
+    asked: List[Tuple[Tuple[float, ...], bool, bool]] = []  # what again()'s search asked turns_at: (where, answer, new)
+    # what's worked out for this route in here, for the next path of it: drive_on's drives (places close by try the
+    # same ones too), the searches (again()) and where the body sticks out the most (place_of())
+    drives, searched, stuck = vars(route).setdefault('fitted', {}).setdefault(
+        (fp, route.transit, step, route.field is None), ({}, {}, {}))
 
     def hop(i: int) -> float:  # m from the pose before
         return math.hypot(poses[i].x - poses[i - 1].x, poses[i].y - poses[i - 1].y)
@@ -298,8 +303,10 @@ def _fit_body(route: BodyRoute, poses: List[Pose2D],
 
     def turns_at(x: float, y: float, yaw0: float, yaw1: float) -> bool:
         key = (round(x, 2), round(y, 2), round(yaw0, 1), round(yaw1, 1))
-        if key not in turns:
+        new = key not in turns
+        if new:
             turns[key] = fp.fits_turn(x, y, yaw0, yaw1)
+        asked.append((key, turns[key], new))
         return turns[key]
 
     def legs(rs: List[int], x: float, y: float, into: bool) -> Iterator[Tuple[int, List[Pose2D]]]:
@@ -488,6 +495,46 @@ def _fit_body(route: BodyRoute, poses: List[Pose2D],
                         break  # (the next way is longer)
         return best
 
+    def around(i: int) -> tuple:
+        # all that search() and turn_round() read of the path at the place poses[i]: as planned already and as it was
+        # as far as they go, and the poses more that a way is checked with
+        k, d = len(out) - 1, 0.0
+        while k > first and d <= FIT_REACH[-1]:
+            d += math.hypot(out[k].x - out[k - 1].x, out[k].y - out[k - 1].y)
+            k -= 1
+        k = max(first, k - MARGIN_BEFORE - 2)
+        lo, d = i, 0.0
+        while lo > 0 and d <= FIT_AROUND:
+            d += hop(lo)
+            lo -= 1
+        hi, d = i, 0.0
+        while hi < n - 1 and d <= FIT_REACH[-1] + FIT_AROUND:
+            hi += 1
+            d += hop(hi)
+        lo, hi = max(0, lo - 2), min(n, hi + MARGIN_BEFORE + 3)
+        return (k == first, tuple(out[k:]), tuple(cut[k:]), i - lo, lo == 0, hi == n, tuple(poses[lo:hi]),
+                tuple(fit[lo:hi]), tuple(mows[lo:hi]), tuple(section[j] - section[i] for j in range(lo, hi)))
+
+    def again(look, i: int, *args) -> Optional[Tuple[float, int, int, List[Pose2D]]]:
+        # look(i, *args) (search, turn_round), what it was before where all it reads is the same to the bit: the path
+        # there (read: around(i), once a place), the tries it may take, what it asks turns_at
+        if not read:
+            read.append(around(i))
+        key, tried = (look.__name__, args, strict[0], most[0] - tries[0], read[0]), tries[0]
+        used, far, turned, best = searched.get(key, (cap[0], 0, (), None))
+        if tried + used < cap[0] and all(turns.get(at, fits if new else None) is fits for at, fits, new in turned):
+            turns.update((at, fits) for at, fits, _ in turned)
+            tries[0], seen[0] = tried + used, max(seen[0], i + far)
+            return best and (best[0], best[1] + len(out), best[2] + i, best[3])
+        before, seen[0] = seen[0], i
+        asked.clear()
+        best = look(i, *args)
+        if tries[0] < cap[0]:  # (else it may have ended on the plan's tries)
+            searched[key] = (tries[0] - tried, seen[0] - i, tuple(asked),
+                             best and (best[0], best[1] - len(out), best[2] - i, best[3]))
+        seen[0] = max(seen[0], before)
+        return best
+
     # turning round: the turn_room's TransitPlanner (made when needed), the ways in and out of it of a place
     room: List[Optional[TransitPlanner]] = [None]
     rooms: Dict[Tuple[int, bool], Optional[Tuple[float, float, List[Pose2D]]]] = {}
@@ -551,6 +598,7 @@ def _fit_body(route: BodyRoute, poses: List[Pose2D],
         p = poses[i]
         prev = out[-1] if len(out) > first else None
         best = None
+        read: List[tuple] = []
         if not fits(prev, i):
             if prev is None:  # the section starts later
                 if not jumps or jumps[-1][0] != len(out):
@@ -562,20 +610,20 @@ def _fit_body(route: BodyRoute, poses: List[Pose2D],
                 for further, (reach, every, tried) in enumerate(zip(FIT_REACH, FIT_STEP, FIT_PLACE)):
                     if best is None and tries[0] < budget:
                         most[0] = tries[0] + tried
-                        best = search(i, reach, every, further > 0)
+                        best = again(search, i, reach, every, further > 0)
                 if best is None and path_length(out[first:]) > FIT_START:  # (else the section starts later)
                     most[0] = tries[0] + FIT_ROUND
-                    best = turn_round(i)
+                    best = again(turn_round, i)
                     if best is None and not turn_room.is_empty:
                         rooms.clear()
                         most[0] = tries[0] + FIT_ROUND
-                        best = search(i, FIT_REACH[-1], FIT_STEP[-1], None)
+                        best = again(search, i, FIT_REACH[-1], FIT_STEP[-1], None)
                     if best is None:
                         most[0] = tries[0] + FIT_ROUND
                         best = drive_on(i)
                     if best is None and sum(hop(o) for o in range(i, n) if mows[o]) > FIT_START:  # (or it ends before)
                         most[0] = tries[0] + FIT_ROUND
-                        best = next(filter(None, (turn_round(i, wider) for wider in range(1, 2 * len(FIT_IN)))), None)
+                        best = next(filter(None, (again(turn_round, i, wider) for wider in range(1, 2 * len(FIT_IN)))), None)
                 if best is not None:
                     break
             strict[0] = None
@@ -652,17 +700,20 @@ def _fit_body(route: BodyRoute, poses: List[Pose2D],
         spans.append((a, b))
         bad = [(poses[o - 1] if o not in starts else None, o) for o in range(a, b + 1)
                if not fits(poses[o - 1] if o not in starts else None, o)]
-        best = None
-        for (rough, at), (before, o) in sorted(zip(fp.out_by([(q, poses[o]) for q, o in bad], PLACE_STEP,
-                                                             on_turn=[on_turn[o] for _, o in bad]), bad),
-                                               key=lambda g: (-g[0][0], g[1][1])):
+        key = tuple((q, poses[o], on_turn[o]) for q, o in bad)
+        best = stuck.get(key)  # (how far, which of them)
+        for (rough, at), k in sorted(zip(fp.out_by([(q, poses[o]) for q, o in bad], PLACE_STEP,
+                                                   on_turn=[on_turn[o] for _, o in bad]), range(len(bad))),
+                                     key=lambda g: (-g[0][0], g[1])) if best is None else ():
             if best is not None and rough + 0.5 * PLACE_STEP <= best[0]:
                 break
+            before, o = bad[k]
             d = max(rough, fp.out_by([(before, poses[o])], around=at and (at[0], at[1], PLACE_STEP),
                                      on_turn=[on_turn[o]])[0][0])
             if best is None or d > best[0]:
-                best = (d, before, o)
-        d, before, o = best or (0.0, None, (a + b) // 2)
+                best = (d, k)
+        stuck[key] = best
+        d, before, o = (best[0], *bad[best[1]]) if best else (0.0, None, (a + b) // 2)
         p = poses[o]
         spin = before is not None and angle_diff(p.yaw, before.yaw) > SPIN
         worst.append([round(p.x, 3), round(p.y, 3), round(p.yaw, 3), d, int(spin)])
@@ -1068,15 +1119,12 @@ def _round_corners(route: BodyRoute, poses: List[Pose2D],
             if b > ahead + 1e-9 else []
         if left:
             left = subtract(union(left), [route.blade(arc)])
-            if left.area > EARLIER_LEFT and subtract(left, [mowed()]).area > EARLIER_LEFT:
+            if left.area > EARLIER_LEFT and still_left(left):
                 return None
         return s, e, new
 
-    # (the poses as they were by the square metre they're in, those further than turn_radius along the path from a
-    # drive: no rounding leaves them out)
-    grid: Dict[Tuple[int, int], List[int]] = {}
-    for j, q in enumerate(poses):
-        grid.setdefault((math.floor(q.x), math.floor(q.y)), []).append(j)
+    # (m along the path from each of the poses as they were to a drive: no rounding leaves out those further than
+    # turn_radius)
     gap = [math.inf] * len(poses)
     for info in infos:
         if info.kind == TRANSIT:
@@ -1086,22 +1134,32 @@ def _round_corners(route: BodyRoute, poses: List[Pose2D],
             q, o = poses[j], poses[j - js.step]
             gap[j] = min(gap[j], gap[j - js.step] + math.hypot(q.x - o.x, q.y - o.y))
 
-    def mowed():
-        # what the blade mows round the corner on the poses as they were that no rounding leaves out (worked out once a
-        # corner)
-        if not here:
-            reach = min(max(back, on), route.cfg.turn_radius * math.tan(0.5 * angle_diff(w, u))) + \
-                route.cfg.mower_width + 2.0 * (abs(route.cfg.blade_ahead) + abs(route.cfg.blade_offset)) + route.step
-            x0, y0, x1, y1 = (math.floor(v) for v in (p.x - reach, p.y - reach, p.x + reach, p.y + reach))
-            runs: List[List[Pose2D]] = []
-            for j in sorted(j for gx in range(x0, x1 + 1) for gy in range(y0, y1 + 1) for j in grid.get((gx, gy), ())
-                            if gap[j] > route.cfg.turn_radius + 1e-6
-                            and math.hypot(poses[j].x - p.x, poses[j].y - p.y) <= reach):
-                if not runs or runs[-1][-1] != j - 1:
-                    runs.append([])
-                runs[-1].append(j)
-            here.append(route.blade(*[poses[run[0]:run[-1] + 1] for run in runs if len(run) > 1]))
-        return here[0]
+    at = numpy.array([(q.x, q.y) for q in poses]).reshape(-1, 2)
+    stays, tips = numpy.array(gap) > route.cfg.turn_radius + 1e-6, blade_ways(route.cfg, poses)
+    under = 0.5 * route.cfg.mower_width + 0.01  # (m a way of the blade mows beside it, and a bit)
+
+    def still_left(left) -> bool:
+        # whether the blade leaves more than EARLIER_LEFT of left on the poses as they were round the corner that no
+        # rounding leaves out: worked out from the ways that get to left (and the ones next to those), from all of them
+        # where that's too close to say
+        reach = min(max(back, on), route.cfg.turn_radius * math.tan(0.5 * angle_diff(w, u))) + \
+            route.cfg.mower_width + 2.0 * (abs(route.cfg.blade_ahead) + abs(route.cfg.blade_offset)) + route.step
+        here = stays & (numpy.hypot(at[:, 0] - p.x, at[:, 1] - p.y) <= reach)
+        x0, y0, x1, y1 = left.bounds
+        by = here[:-1] & here[1:] & (numpy.minimum(tips[:, 0], tips[:, 2]) <= x1 + under) & \
+            (numpy.maximum(tips[:, 0], tips[:, 2]) >= x0 - under) & \
+            (numpy.minimum(tips[:, 1], tips[:, 3]) <= y1 + under) & \
+            (numpy.maximum(tips[:, 1], tips[:, 3]) >= y0 - under)
+        near = numpy.zeros(len(poses) + 4, bool)
+        for d in range(4):  # (way k goes from pose k to k + 1)
+            near[d + 1:d + 1 + len(by)] |= by
+        for some in near[2:2 + len(poses)] & here, here:
+            js = numpy.nonzero(some)[0]
+            runs = [run for run in numpy.split(js, numpy.nonzero(numpy.diff(js) > 1)[0] + 1) if len(run) > 1]
+            area = subtract(left, [route.blade(*[poses[run[0]:run[-1] + 1] for run in runs])] if runs else []).area
+            if abs(area - EARLIER_LEFT) > 1e-7:
+                break
+        return area > EARLIER_LEFT
 
     strict = route.cfg.headland_corners == 'sharp'
     # (what of the lanes' field is more than FIELD_ARC in: an arc into it from a corner out of it keeps out of that)
@@ -1124,7 +1182,7 @@ def _round_corners(route: BodyRoute, poses: List[Pose2D],
         on = min(leg(i, w, 1), ahead + min(route.cfg.turn_radius, spare(i, w, 1)))
         # (with headland_turns out of the lanes' field where the corner is, with headland_corners 'rounded' into it
         # where nothing else fits, no S then)
-        clear, here = route.clear([(p.x, p.y)]), []
+        clear = route.clear([(p.x, p.y)])
         found = next(((got, arc, out_of) for out_of in ([True, False] if clear and not strict else [clear])
                       for r in (f * route.cfg.turn_radius for f in SMOOTH_RADII) if r >= 1e-3
                       for a, b, arc in ways(p, u, w, r, out_of or not clear) for got in [fit(a, b, arc, out_of)]

@@ -6,12 +6,13 @@ round the obstacles in OpenMower's order (perimeter), part by part (concentric),
 import bisect
 import math
 import random
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.ops import nearest_points
 from shapely.prepared import prep
 
+from . import native
 from .config import FIT_EASE, FIT_EASE_OFF, LANE, PERIMETER, XY
 from .geometry import QUAD_SEGS, inset, polygonal, polygons, rings
 from .lead import lead_in
@@ -263,6 +264,7 @@ class Loops:
         """taken(xs, ys) for repaired: which of the points lie within HAIR_KEEP lane spacings of the loops driven so
         far (worked out the first time it's asked)."""
         far, kept, seen = HAIR_KEEP * spacing, [], {}  # (seen: each point's answer, asked again and again)
+        quick: List[Any] = []  # (native.Area, None: GEOS alone)
 
         def taken(xs, ys) -> List[bool]:
             if not kept:
@@ -274,6 +276,7 @@ class Loops:
                     lines = prep(lines.buffer(far, 4)) if not lines.is_empty else None
                 elif not lines.is_empty:
                     prepare(lines)
+                quick.append(native.Area.along(run for run in runs if len(run) > 1))
                 kept.append(None if lines is None or (covers is not None and lines.is_empty) else lines)
             lines = kept[0]
             if lines is None:
@@ -281,6 +284,10 @@ class Loops:
             if covers is None:
                 return [lines.contains(Point(x, y)) for x, y in zip(xs, ys)]
             new = [p for p in dict.fromkeys(zip(xs, ys)) if p not in seen]
+            if new and quick[0] is not None:
+                said = quick[0].near(new, far)
+                seen.update((p, v == 1) for p, v in zip(new, said) if v != 2)
+                new = [p for p, v in zip(new, said) if v == 2]
             if new:
                 seen.update(zip(new, (bool(v) for v in dwithin(lines, points(new), far))))
             return [seen[p] for p in zip(xs, ys)]

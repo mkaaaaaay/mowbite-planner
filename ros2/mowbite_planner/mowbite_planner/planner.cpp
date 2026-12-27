@@ -17,7 +17,7 @@
 #include <map>
 #include <vector>
 
-extern "C" int32_t mb_version() { return 4; }
+extern "C" int32_t mb_version() { return 6; }
 
 // --- nooks.py: the search's tree ------------------------------------------------------------------------------------
 
@@ -448,8 +448,38 @@ class Area {
     b[3] = y0_ + double(ny_) * side_;
   }
 
+  // Whether one of its edges is closer than r to (x, y), or as close.
+  Answer near(double x, double y, double r) const {
+    if (!(std::fabs(x) < 1e6 && std::fabs(y) < 1e6)) return UNSURE;
+    const double far = r + TOUCH;
+    bool unsure = false;
+    for (int64_t j = std::max<int64_t>(row(y - far), 0); j <= std::min(row(y + far), ny_ - 1); ++j)
+      for (int64_t i = std::max<int64_t>(col(x - far), 0); i <= std::min(col(x + far), nx_ - 1); ++i)
+        for (int32_t k : cells_[size_t(j * nx_ + i)]) {
+          const Edge& g = edges_[size_t(k)];
+          const double dx = g.x2 - g.x1, dy = g.y2 - g.y1;
+          const double t = std::min(std::max(((x - g.x1) * dx + (y - g.y1) * dy) / (dx * dx + dy * dy), 0.0), 1.0);
+          const double d = std::hypot(g.x1 + t * dx - x, g.y1 + t * dy - y);
+          if (d < r - TOUCH) return YES;
+          unsure = unsure || d <= far;
+        }
+    return unsure ? UNSURE : NO;
+  }
+
   // Whether the straight way from a to b lies in it.
   Answer covers(const Pt& a, const Pt& b) {
+    const Answer over = crosses(a, b);
+    return over == NO ? has(a.x, a.y) : over == YES ? NO : UNSURE;
+  }
+
+  // Whether any of the straight way from a to b lies in it.
+  Answer meets(const Pt& a, const Pt& b) {
+    const Answer over = crosses(a, b);
+    return over == NO ? has(a.x, a.y) : over;
+  }
+
+  // Whether the straight way from a to b crosses one of its edges.
+  Answer crosses(const Pt& a, const Pt& b) {
     const double dx = b.x - a.x, dy = b.y - a.y, length = std::hypot(dx, dy), dl = TOUCH * length;
     if (!(std::fabs(a.x) < 1e6 && std::fabs(a.y) < 1e6 && std::fabs(b.x) < 1e6 && std::fabs(b.y) < 1e6) ||
         length < 1e-6)
@@ -479,11 +509,11 @@ class Area {
           if ((s1 > dl && s2 > dl) || (s1 < -dl && s2 < -dl)) continue;
           const double s3 = ex * (a.y - g.y1) - ey * (a.x - g.x1), s4 = ex * (b.y - g.y1) - ey * (b.x - g.x1);
           if ((s3 > el && s4 > el) || (s3 < -el && s4 < -el)) continue;
-          if (std::fabs(s1) > dl && std::fabs(s2) > dl && std::fabs(s3) > el && std::fabs(s4) > el) return NO;
+          if (std::fabs(s1) > dl && std::fabs(s2) > dl && std::fabs(s3) > el && std::fabs(s4) > el) return YES;
           unsure = true;
         }
     }
-    return unsure ? UNSURE : has(a.x, a.y);
+    return unsure ? UNSURE : NO;
   }
 
  private:
@@ -587,6 +617,69 @@ struct Body {
   }
 };
 
+// maneuvers.dubins' way with loops False from one pose to another: arc, straight, arc.
+struct Way {
+  double x, y, yaw, x1, y1, yaw1, r, s, arc, length, on;
+
+  // YES, NO (there's none) or UNSURE. t: the two poses, the radius, how much it may turn at most
+  Answer from(const double* t) {
+    const double pi = 3.141592653589793;
+    x = t[0], y = t[1], yaw = t[2], x1 = t[3], y1 = t[4], yaw1 = t[5], r = t[6];
+    const double toward = (y1 - y) * std::cos(yaw) - (x1 - x) * std::sin(yaw);
+    s = toward >= 0.0 ? 1.0 : -1.0;
+    const double vx = (x1 - s * r * std::sin(yaw1)) - (x - s * r * std::sin(yaw));
+    const double vy = (y1 + s * r * std::cos(yaw1)) - (y + s * r * std::cos(yaw));
+    length = std::hypot(vx, vy);
+    if (std::fabs(toward) < TOUCH || !(length > 1e-5)) return UNSURE;
+    const double h = std::atan2(vy, vx);
+    if (!round(s * (h - yaw), arc) || !round(s * (yaw1 - h), on)) return UNSURE;
+    const double most = std::min(t[7], pi + 1e-6);
+    if (std::fabs(arc + on - most) < TOUCH) return UNSURE;
+    return arc + on < most ? YES : NO;
+  }
+
+  // Calls with(x, y, yaw) for each pose on it but the first and the last, the first arc's first; false: one said so.
+  template <class With>
+  Answer each(double step, With with) const {
+    double px = x, py = y, h = yaw;
+    for (int part = 0; part < 3; ++part) {
+      const double turn = part == 0 ? arc : part == 2 ? on : 0.0;
+      if (part != 1 && turn == 0.0) continue;
+      double n = part == 1 ? length / step : std::max(turn / (10.0 * (3.141592653589793 / 180.0)), turn * r / step);
+      n -= 1e-9;
+      if (std::fabs(n - std::nearbyint(n)) < 1e-10 || n > 1e6) return UNSURE;
+      const int64_t count = std::max<int64_t>(1, int64_t(std::ceil(n)));
+      const double cx = px - s * r * std::sin(h), cy = py + s * r * std::cos(h), x0 = px, y0 = py, h0 = h;
+      for (int64_t i = 1; i <= count; ++i) {
+        const double f = double(i) / double(count);
+        if (part == 1) {
+          px = x0 + f * length * std::cos(h0);
+          py = y0 + f * length * std::sin(h0);
+        } else {
+          h = h0 + s * turn * f;
+          px = cx + s * r * std::sin(h);
+          py = cy - s * r * std::cos(h);
+        }
+        if ((i < count || (part == 0 || (part == 1 && on > 0.0))) && !with(px, py, h)) return NO;
+      }
+    }
+    return std::hypot(px - x1, py - y1) < 1e-6 ? YES : UNSURE;
+  }
+
+ private:
+  // maneuvers._round_the_circle, false: too close to nothing or all round.
+  bool round(double angle, double& got) const {
+    const double two_pi = 2.0 * 3.141592653589793;
+    got = std::fmod(angle, two_pi);
+    if (got < 0.0) got += two_pi;
+    if (got < 1e-10 || got > two_pi - 1e-10) {
+      got = 0.0;
+      return true;
+    }
+    return got * r > 1e-5 && got > 1e-8 && got < two_pi - 1e-8;
+  }
+};
+
 }  // namespace
 
 extern "C" {
@@ -682,7 +775,25 @@ int32_t mb_area_way(void* area, const double* pts, int64_t n) {
   return got;
 }
 
-// The same of the straight way from (x, y) to each of the n points.
+// Whether any of the way along the n points lies in it, answered like that.
+int32_t mb_area_meets(void* area, const double* pts, int64_t n) {
+  Area& a = *static_cast<Area*>(area);
+  int32_t got = NO;
+  for (int64_t k = 0; k + 1 < n; ++k) {
+    const Answer in = a.meets({pts[2 * k], pts[2 * k + 1]}, {pts[2 * k + 2], pts[2 * k + 3]});
+    if (in == YES) return YES;
+    if (in == UNSURE) got = UNSURE;
+  }
+  return got;
+}
+
+// For each of the n points whether it's within r of the edges, answered like that.
+void mb_area_near(void* area, const double* pts, int64_t n, double r, uint8_t* out) {
+  const Area& a = *static_cast<Area*>(area);
+  for (int64_t k = 0; k < n; ++k) out[k] = a.near(pts[2 * k], pts[2 * k + 1], r);
+}
+
+// The same as mb_area_way of the straight way from (x, y) to each of the n points.
 void mb_area_ways(void* area, double x, double y, const double* pts, int64_t n, uint8_t* out) {
   Area& a = *static_cast<Area*>(area);
   for (int64_t k = 0; k < n; ++k) out[k] = a.covers({x, y}, {pts[2 * k], pts[2 * k + 1]});
@@ -711,6 +822,87 @@ void mb_near(const double* lines, int64_t n, int64_t stride, const double* q, in
     }
     if (by_line) by_line[i] = count;
   }
+}
+
+// --- order.py --------------------------------------------------------------------------------------------------------
+
+// best_order's moves: of n items, item i with first[i + 1] - first[i] ways (its first one way first[i] of all of them,
+// total), start and end for each way, link[way * total + way] between them; order as it begins, `budget` tried at
+// most. Into order and ways what it ends with.
+void mb_order(int32_t n, const int32_t* first, const double* start, const double* end, const double* link,
+              int64_t budget, int32_t* order, int32_t* ways) {
+  const size_t total = size_t(first[n]);
+  std::vector<double> cost, next;
+  std::vector<int32_t> came(total);  // (for each way of an item the way of the one before)
+  std::vector<int32_t> now(order, order + n), with(n), best_with(n), tried(n);
+  auto solve = [&](const std::vector<int32_t>& o) -> double {
+    cost.assign(start + first[o[0]], start + first[o[0] + 1]);
+    for (int32_t q = 0; q + 1 < n; ++q) {
+      const int32_t i = first[o[q]], j = first[o[q + 1]], many = first[o[q + 1] + 1] - j;
+      next.resize(size_t(many));
+      for (int32_t b = 0; b < many; ++b) {
+        double least = cost[0] + link[size_t(i) * total + size_t(j + b)];
+        int32_t from = 0;
+        for (size_t a = 1; a < cost.size(); ++a) {
+          const double c = cost[a] + link[(size_t(i) + a) * total + size_t(j + b)];
+          if (c < least) {
+            least = c;
+            from = int32_t(a);
+          }
+        }
+        next[size_t(b)] = least;
+        came[size_t(j + b)] = from;
+      }
+      cost.swap(next);
+    }
+    const double* last = end + first[o[n - 1]];
+    double least = cost[0] + last[0];
+    int32_t way = 0;
+    for (size_t b = 1; b < cost.size(); ++b)
+      if (cost[b] + last[b] < least) {
+        least = cost[b] + last[b];
+        way = int32_t(b);
+      }
+    for (int32_t q = n - 1; q >= 0; --q) {
+      with[size_t(q)] = way;
+      if (q) way = came[size_t(first[o[size_t(q)]] + way)];
+    }
+    return least;
+  };
+  double best = solve(now);
+  best_with = with;
+  int64_t tries = 1;
+  // (the order tried: whether it's another one, a better one)
+  auto better = [&]() -> bool {
+    if (tried == now) return false;
+    ++tries;
+    const double c = solve(tried);
+    if (!(c < best - 1e-9)) return false;
+    now = tried;
+    best = c;
+    best_with = with;
+    return true;
+  };
+  for (bool improved = true; improved && tries < budget;) {
+    improved = false;
+    for (int32_t size = 1; size <= 3 && !improved; ++size)
+      for (int32_t i = 0; i < n - size + 1 && !improved; ++i)
+        for (int32_t j = 0; j < n - size + 1 && !improved && tries < budget; ++j) {
+          if (j == i) continue;
+          tried = now;
+          tried.erase(tried.begin() + i, tried.begin() + i + size);
+          tried.insert(tried.begin() + j, now.begin() + i, now.begin() + i + size);
+          improved = better();
+        }
+    for (int32_t i = 0; i < n - 1 && !improved; ++i)
+      for (int32_t j = i + 2; j < n + 1 && !improved && tries < budget; ++j) {
+        tried = now;
+        std::reverse(tried.begin() + i, tried.begin() + j);
+        improved = better();
+      }
+  }
+  std::copy(now.begin(), now.end(), order);
+  std::copy(best_with.begin(), best_with.end(), ways);
 }
 
 // --- pursuit.py -----------------------------------------------------------------------------------------------------
@@ -786,6 +978,45 @@ void mb_project(const double* legs, const double* cum, int64_t n, double length,
   out[1] = std::sqrt(best);
 }
 
+
+// --- loopfit.py: LoopFits._first_rounded -----------------------------------------------------------------------------
+
+// The first of the n tries (two poses, radius, turning at most) whose way the body fits on in the area, n: none.
+// sure: 0 where it's too close to say of that one.
+int64_t mb_rounded(void* body, void* area, const double* tries, int64_t n, double step, int32_t* sure) {
+  std::vector<double> pts;
+  for (int64_t k = 0; k < n; ++k) {
+    const double* t = tries + 8 * k;
+    Way way;
+    Answer got = way.from(t);
+    if (got == YES) {
+      bool unsure = false;
+      auto fits = [&](double x, double y, double yaw) {
+        const double p[3] = {x, y, yaw};
+        uint8_t one;
+        mb_body_fit(body, p, 1, &one);
+        unsure |= one == UNSURE;
+        pts.push_back(x);
+        pts.push_back(y);
+        return one != NO;
+      };
+      pts.assign({t[0], t[1]});
+      got = way.each(step, fits);
+      if (got != NO && !(fits(t[3], t[4], t[5]) && fits(t[0], t[1], t[2]))) got = NO;
+      if (got != NO) {
+        pts.resize(pts.size() - 2);  // (the first once more)
+        const int32_t in = mb_area_way(area, pts.data(), int64_t(pts.size() / 2));
+        got = in == NO ? NO : got == UNSURE || in == UNSURE || unsure ? UNSURE : YES;
+      }
+    }
+    if (got != NO) {
+      *sure = got == YES;
+      return k;
+    }
+  }
+  *sure = 1;
+  return n;
+}
 
 // --- drive.py: turning ----------------------------------------------------------------------------------------------
 

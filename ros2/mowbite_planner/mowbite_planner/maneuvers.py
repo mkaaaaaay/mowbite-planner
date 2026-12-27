@@ -402,9 +402,9 @@ def _dubins_ways(exit_pose: Pose2D, entry: Pose2D, r: float, loops: bool,
     toward = 1.0 if (entry.y - exit_pose.y) * math.cos(exit_pose.yaw) >= \
         (entry.x - exit_pose.x) * math.sin(exit_pose.yaw) else -1.0
     ways = []  # (arc or 0, straight or 0) one after the other
-    for s1 in (1.0, -1.0) if loops else (toward,):
+    for s1 in [1.0, -1.0] if loops else [toward]:
         c1 = centre(exit_pose, s1)
-        for s2 in (1.0, -1.0) if loops else (s1,):
+        for s2 in [1.0, -1.0] if loops else [s1]:
             c2 = centre(entry, s2)
             vx, vy = c2[0] - c1[0], c2[1] - c1[1]
             dist = math.hypot(vx, vy)

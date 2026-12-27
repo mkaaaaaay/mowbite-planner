@@ -104,6 +104,7 @@ TRACK_TURN = math.radians(8.0)
 # few hundred ways). Kept where the path then leaves LOOP_GAIN m2 less unmowed
 LOOP_LEFT = (1.5, 0.3)
 LOOP_GAIN = 0.01
+GAIN_SURE = 0.004  # m2 off LOOP_GAIN what's worked out from the changes alone says for sure (within 0.001 of all of it)
 LOOP_IN = (0.02, 0.1)
 LOOP_EASE = (0.5, 1.0, 2.0)
 LOOP_JOIN = 3
@@ -113,6 +114,7 @@ LOOP_ROUND_REACH = 3.0
 LOOP_ROUND_GAP = 1.0
 LOOP_ROUND_TRIES = 6000
 ROUND_BATCH = 64  # ways of loop_round whose bodies are looked at at once at most
+ROUND_QUICK = 500  # the same in C++ (between looks at whether the planning is stopped)
 # m, with the body checked: where the path goes another way where it gets onto a loop or off it (the body would stick
 # out turning on the spot there, by an obstacle) and leaves the loop's start or end out for that, the loop goes on past
 # its start by what's left out at both ends and LOOP_ON more: the blade mows at its end what's left out at its start,

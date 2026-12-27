@@ -7,9 +7,9 @@ import functools
 import multiprocessing
 import os
 import threading
-from concurrent.futures import Future, ProcessPoolExecutor, TimeoutError as FutureTimeout
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from concurrent.futures.process import BrokenProcessPool
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .progress import Stopped, check
 
@@ -36,11 +36,24 @@ def set_workers(n: int) -> None:
         _WORKERS = max(0, int(n))
 
 
-def _low() -> None:  # (each process of the pool as it starts)
+def _nice() -> None:  # (this thread's alone on Linux)
     try:
         os.nice(POOL_NICE)
     except OSError:  # (not allowed: as it is)
         pass
+
+
+def beside(fn: Callable, items: Sequence) -> List[Any]:
+    """[fn(item) for item in items], in as many threads as there are processes to plan in (in those themselves one after
+    the other): for GEOS working long on geometries of one item alone (never on one another thread has too)."""
+    if _WORKERS < 2 or len(items) < 2:
+        return [fn(item) for item in items]
+    with ThreadPoolExecutor(min(_WORKERS, len(items)), initializer=_nice) as threads:
+        return list(threads.map(fn, items))
+
+
+def _low() -> None:  # (each process of the pool as it starts)
+    _nice()
     threading.Thread(target=_end_with_parent, daemon=True).start()
 
 

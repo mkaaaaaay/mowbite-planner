@@ -52,6 +52,7 @@ from mowbite_planner.footprint import Footprint  # noqa: E402
 from mowbite_planner.geometry import polygons, union  # noqa: E402
 from mowbite_planner import geometry, rounds  # noqa: E402
 from mowbite_planner.report import LEFT_SHOWN, check_plan, drive_time, track_mowed  # noqa: E402
+from mowbite_planner.sweep import blade, left_more  # noqa: E402
 from mowbite_planner.transit import TransitPlanner  # noqa: E402
 from planrules import check_invariants  # noqa: E402
 
@@ -3654,6 +3655,40 @@ def test_swept_area_ways_the_blade_apart():
     swept = swept_area(plan, width)
     assert swept.area <= swept_area(plan, width + 1e-4).area
     assert swept.area == pytest.approx(way.buffer(0.5 * width + 1e-4, 4).area, abs=0.01)
+
+
+@pytest.mark.parametrize('ahead, off', [(0.0, 0.0), (0.17, 0.03)])
+def test_left_more(ahead, off):
+    """What the blade leaves more on changed runs of poses, worked out where they differ: as from all of both, moved,
+    left out, one more run, the other way round, and none where they're the same."""
+    cfg = PlannerConfig(mower_width=0.18, blade_ahead=ahead, blade_offset=off)
+    free = Polygon([(0, 0), (4, 0), (4, 2), (2.5, 2), (2.5, 1.2), (0, 1.2)], [[(1, .5), (1.3, .5), (1.3, .8), (1, .8)]])
+    lines = [[Pose2D(0.1 * i, 0.1 + 0.16 * k, 0.0) for i in range(40)] for k in range(8)]
+    bent = [Pose2D(p.x, p.y + 0.06 * math.sin(p.x * 3), 0.18 * math.cos(p.x * 3)) for p in lines[3]]
+    olds = [[line for line in lines if line is not lines[5]], [[p for line in lines for p in line]]]
+    news = [lines, lines[:3] + [bent] + lines[4:], lines[1:], [lines[0][:15] + lines[0][22:]] + lines[1:],
+            [[Pose2D(p.x, p.y, math.pi) for p in reversed(lines[0])]] + lines[1:], [lines[2]]]
+
+    def left(runs):
+        return free.difference(blade(cfg, *runs)).area
+    for old in olds:
+        assert left_more(cfg, old, old, free) == 0.0
+        for new in news:
+            assert left_more(cfg, old, new, free) == pytest.approx(left(new) - left(old), abs=0.001)
+            assert left_more(cfg, new, old, free) == pytest.approx(left(old) - left(new), abs=0.001)
+
+
+def test_beside(monkeypatch):
+    """In threads with processes to plan in: every answer in its place, an error handed on, none without them."""
+    names = lambda items: pool.beside(lambda i: (i * i, threading.current_thread().name), items)  # noqa: E731
+    assert {name for _, name in names(range(9))} == {threading.current_thread().name}
+    monkeypatch.setattr(pool, '_WORKERS', 3)
+    got = names(range(40))
+    assert [i for i, _ in got] == [i * i for i in range(40)]
+    assert threading.current_thread().name not in {name for _, name in got}
+    assert pool.beside(str, []) == [] and pool.beside(str, [7]) == ['7']
+    with pytest.raises(ZeroDivisionError):
+        pool.beside(lambda i: 1 / i, [1, 0, 2])
 
 
 def test_lane_spacing_auto(monkeypatch):

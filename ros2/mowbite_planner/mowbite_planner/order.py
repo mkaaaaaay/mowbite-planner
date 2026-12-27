@@ -5,6 +5,9 @@ from a start to an end; exactly up to EXACT groups, else the cheapest next each 
 import math
 from typing import Callable, Dict, List, Optional, Tuple
 
+import numpy
+
+from . import native
 from .config import ORDER_BUDGET, XY, PlannerConfig
 from .mathutil import Pose2D, angle_diff
 from .objective import SPIN_MIN, Cost
@@ -92,6 +95,8 @@ def best_order(start: List[List[float]], link, end: List[List[float]],
         return total, ways[::-1]
 
     order = list(first) if first is not None else _greedy(start, links, k, last)
+    if native.LIB is not None and n > 1 and min(k) > 0 and sorted(order) == list(range(n)):
+        return _ordered(start, links, end, k, order, budget)
     best, ways = solve(order)
     tried = 1
     improved = True
@@ -123,6 +128,20 @@ def best_order(start: List[List[float]], link, end: List[List[float]],
                 improved = True
                 break
     return list(zip(order, ways))
+
+
+def _ordered(start: List[List[float]], links, end: List[List[float]], k: List[int], order: List[int],
+             budget: int) -> List[Tuple[int, int]]:
+    """best_order's moves from order on, in C++."""
+    n, first = len(k), numpy.cumsum([0] + k)
+    link = numpy.zeros((first[-1], first[-1]))
+    for (i, j), m in links.items():
+        link[first[i]:first[i + 1], first[j]:first[j + 1]] = m
+    flat = [numpy.array([c for way in ways for c in way], float) for ways in (start, end)]
+    at, got, ways = numpy.array(first, numpy.int32), numpy.array(order, numpy.int32), numpy.zeros(n, numpy.int32)
+    native.LIB.mb_order(n, at.ctypes.data, *(c.ctypes.data for c in flat), link.ctypes.data, budget, got.ctypes.data,
+                        ways.ctypes.data)
+    return list(zip(got.tolist(), ways.tolist()))
 
 
 def _greedy(start: List[List[float]], links, k: List[int], last: Optional[int] = None) -> List[int]:

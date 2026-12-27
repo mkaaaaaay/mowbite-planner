@@ -9,13 +9,16 @@ import math
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from .bodyfit import _assemble, _fit_body, _loop_ends, _round_corners, _unmowed
-from .config import (LANE, LOOP_EASE, LOOP_GAIN, LOOP_IN, LOOP_JOIN, LOOP_LEFT, LOOP_ON, LOOP_ROUND, LOOP_ROUND_GAP,
-                     LOOP_ROUND_REACH, LOOP_ROUND_TRIES, LOOP_TRIES, PERIMETER, ROUND_BATCH, SMOOTH_RADII, SPIN_LIMIT,
-                     TRANSIT, XY, PlannerConfig)
+from .config import (GAIN_SURE, LANE, LOOP_EASE, LOOP_GAIN, LOOP_IN, LOOP_JOIN, LOOP_LEFT, LOOP_ON, LOOP_ROUND,
+                     LOOP_ROUND_GAP, LOOP_ROUND_REACH, LOOP_ROUND_TRIES, LOOP_TRIES, PERIMETER, ROUND_BATCH,
+                     ROUND_QUICK, SMOOTH_RADII, SPIN_LIMIT, TRANSIT, XY, PlannerConfig)
 from .drive import _spins
 from .footprint import SPIN
+from .geometry import ShapelyError
 from .maneuvers import dubins, dubins_lead, join, omega, same_position, sample_straight
 from .mathutil import Pose2D, angle_diff, normalize_angle
+from .progress import check
+from .sweep import left_more, sections
 
 
 class LoopFits:
@@ -180,18 +183,7 @@ class LoopFits:
                           if fit[j0] and at[i0] - at[j0] <= LOOP_ROUND_REACH
                           for j1 in range(i1 + 1, n - 1) if fit[j1] and at[j1] - at[i1] <= LOOP_ROUND_REACH and
                           not any(j0 < k <= j1 for k in spins))
-            got, batch, size = None, [], 1
-            # (the tries in their order a batch at a time, twice as many each time: the first that fits, as one at a
-            # time)
-            for item in itertools.chain(_round_tries(poses, ends), [None]):
-                if item is not None:
-                    batch.append(item)
-                    if len(batch) < size:
-                        continue
-                got = self._rounded(poses, batch)
-                if got is not None:
-                    break
-                batch, size = [], min(2 * size, ROUND_BATCH)
+            got = self._first_rounded(poses, _round_tries(poses, ends))
             if got is None:
                 continue
             j0, j1, way = got
@@ -199,6 +191,36 @@ class LoopFits:
             done = j1 + 1
             self._count('loops_rounded')
         return out + poses[done:] if done else poses
+
+    def _first_rounded(self, poses: List[Pose2D], tries: Iterator[Tuple[int, int, float, float]]
+                       ) -> Optional[Tuple[int, int, List[Pose2D]]]:
+        """The first of the tries that fits (_rounded)."""
+        body, area = self.footprint._body, self.area._area
+        if body is not None and area is not None:  # (in C++, but those too close to say)
+            left = list(tries)
+            while left:
+                check()  # (a planning stopped from outside ends here, progress.stoppable)
+                some, left = left[:ROUND_QUICK], left[ROUND_QUICK:]
+                k, _ = body.rounded(area, [(*poses[j0], *poses[j1], r, turning) for j0, j1, r, turning in some],
+                                    self.step)
+                if k < len(some):  # (it fits, or that's too close to say)
+                    got = self._rounded(poses, some[k:k + 1])
+                    if got is not None:
+                        return got
+                    left = some[k + 1:] + left
+            return None
+        batch, size = [], 1
+        # (the tries in their order a batch at a time, twice as many each time: the first that fits, as one at a time)
+        for item in itertools.chain(tries, [None]):
+            if item is not None:
+                batch.append(item)
+                if len(batch) < size:
+                    continue
+            got = self._rounded(poses, batch)
+            if got is not None:
+                return got
+            batch, size = [], min(2 * size, ROUND_BATCH)
+        return None
 
     def _rounded(self, poses: List[Pose2D], tries: List[Tuple[int, int, float, float]]
                  ) -> Optional[Tuple[int, int, List[Pose2D]]]:
@@ -366,12 +388,23 @@ def fit_rings(route, planned, free) -> Tuple[Any, Tuple[List[Pose2D], List[Any],
         again_planned = _round_corners(route, *_assemble(route.segments))
         again = _fit_body(route, *again_planned)
         if again[2]['left'] <= fitted['left'] and len(again[2]['unchecked']) <= len(fitted['unchecked']) and \
-                _unmowed(route, again[0], again[1], free).area <= \
-                _unmowed(route, poses, segments, free).area - LOOP_GAIN:
+                _leaves_less(route, (poses, segments), again[:2], free):
             planned, (poses, segments, fitted) = again_planned, again
         else:
             route.loops_back(before)
     return planned, (poses, segments, fitted)
+
+
+def _leaves_less(route, old, new, free) -> bool:
+    """Whether the path new (poses, segments) leaves LOOP_GAIN m2 less of free unmowed than old: from where they differ
+    alone (sweep.left_more), too close to say so (GAIN_SURE) from all of both."""
+    try:
+        more = left_more(route.cfg, sections(*old), sections(*new), free)
+        if abs(more + LOOP_GAIN) > GAIN_SURE:
+            return more <= -LOOP_GAIN
+    except ShapelyError:
+        pass
+    return _unmowed(route, *new, free).area <= _unmowed(route, *old, free).area - LOOP_GAIN
 
 
 def _round_tries(poses: List[Pose2D], ends) -> Iterator[Tuple[int, int, float, float]]:

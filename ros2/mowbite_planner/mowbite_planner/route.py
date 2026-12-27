@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from shapely.geometry import LineString, Point
 
+from . import native
 from .config import ROUND_STEP, SPIN_LIMIT, TRANSIT, XY, PathSegment, PlannerConfig
 from .drive import MARGIN_BEFORE, Drive, keeps_margin, margins
 from .footprint import Footprint
@@ -62,7 +63,7 @@ class Route:
         self._chunks: Dict[int, Tuple[PathSegment, List[Tuple[float, float, float, float]]]] = {}  # see chunks()
         # headland_turns: the lanes' field (and prepared), the transit space but the field, the lanes' direction and the
         # lines they lie on (lane frame y) of every set, the field's pieces on those (see rows())
-        self.field = self._field = self.headland = None
+        self.field = self._field = self.headland = self._field_of = self._field_area = None
         self.loop_counts: Optional[Tuple[int, int]] = None  # (obstacle_passes: see left_out)
         # with the loops' levels from the body (levels.body_levels): the islands' loops, (count, islands, most)
         self.owners: Optional[list] = None
@@ -234,7 +235,13 @@ class Route:
 
     def clear(self, pts: Sequence[XY]) -> bool:
         """Whether pts keep out of the lanes' field (on its edge at most), always without headland_turns."""
-        return self._field is None or not self._field.intersects(LineString(pts) if len(pts) > 1 else Point(pts[0]))
+        if self._field is None:
+            return True
+        if self._field_of is not self._field:  # (the same area in C++)
+            self._field_of, self._field_area = self._field, native.Area.of(self._field.context)
+        said = self._field_area.meets(pts) if self._field_area is not None and len(pts) > 1 else 2
+        return said == 0 if said != 2 else \
+            not self._field.intersects(LineString(pts) if len(pts) > 1 else Point(pts[0]))
 
     def headland_way(self, target: XY, heading: Optional[float], head: Optional[XY]) -> Optional[List[Pose2D]]:
         """The drive to target (arriving facing heading, a lane to head starting there) turning only out of the lanes'
