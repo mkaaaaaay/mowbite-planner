@@ -4,6 +4,7 @@ and headings (a lattice, forwards only, on arcs of turn_radius at least, the bod
 the mower turns any way to the nearest of what's left it also gets away from, on to the next nearest, and out again.
 Limited by the states it looks at (STATES), not by time: the same garden always gets the same moves."""
 
+import ctypes
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -11,6 +12,7 @@ import numpy
 import shapely
 from shapely.geometry import LineString, MultiPoint, Point, Polygon
 
+from . import native
 from .config import XY
 from .drive import TURN_DEG, TURN_WIN
 from .geometry import QUAD_SEGS, polygons
@@ -48,6 +50,7 @@ ASIDE = 1.6
 JOIN = 1.2
 JOINS = 12
 WAY_STATES = 6000000
+GROWN = 200000  # states grown at once at most (in C++, between looks at whether the planning is stopped)
 AWAY = 3.0  # m a section's end is from where the mower turns any way at most, for moves after it
 
 State = Tuple[float, float, int]  # cells, heading
@@ -77,8 +80,8 @@ class _Raster:
         self.at = lo - self.pad * cell
         n, m = (_even(int(v) + 1) for v in numpy.ceil((hi - lo) / cell) + 2 * self.pad)
         self.shape = n, m
-        self.grid = [v.ravel() for v in numpy.meshgrid(self.at[0] + cell * numpy.arange(n),
-                                                       self.at[1] + cell * numpy.arange(m), indexing='ij')]
+        self.axes = self.at[0] + cell * numpy.arange(n), self.at[1] + cell * numpy.arange(m)
+        self.grid = [v.ravel() for v in numpy.meshgrid(*self.axes, indexing='ij')]
         a = base + numpy.arange(HEADINGS) * 2.0 * math.pi / HEADINGS
         self.blade = numpy.stack([cfg.blade_ahead * numpy.cos(a) - cfg.blade_offset * numpy.sin(a),
                                   cfg.blade_ahead * numpy.sin(a) + cfg.blade_offset * numpy.cos(a)], 1) / cell
@@ -99,20 +102,35 @@ class _Raster:
 
     def raster(self, geom) -> numpy.ndarray:
         shapely.prepare(geom)  # (shapely 2.0 doesn't by itself, far slower then)
+        edges = native.edges(geom) if native.LIB is not None else None
+        if edges is not None:
+            out, (xs, ys) = numpy.empty(self.shape, numpy.uint8), self.axes
+            native.LIB.mb_grid_in(edges.ctypes.data, len(edges), xs.ctypes.data, len(xs), ys.ctypes.data, len(ys),
+                                  out.ctypes.data)
+            near = numpy.nonzero(out.ravel() == 2)[0]
+            out.ravel()[near] = shapely.contains_xy(geom, *(v[near] for v in self.grid))
+            return out.astype(bool)
         return shapely.contains_xy(geom, *self.grid).reshape(self.shape)
 
     def _fits(self, space: numpy.ndarray, corners, reach: int) -> numpy.ndarray:
         """For each heading and cell: whether the body, half a cell bigger, lies in space."""
         n, m = space.shape
-        out = numpy.fft.rfft2(~space)
+        side = 2 * reach + 1
+        masks = numpy.zeros((HEADINGS, side * side), numpy.uint8)
         k = numpy.arange(-reach, reach + 1) * self.cell
         kx, ky = (v.ravel() for v in numpy.meshgrid(k, k, indexing='ij'))
-        fits = numpy.zeros((HEADINGS, n, m), bool)
         for h in range(HEADINGS):
             c, s = (f(self.base + 2.0 * math.pi * h / HEADINGS) for f in (math.cos, math.sin))
             body = Polygon([(c * x - s * y, s * x + c * y) for x, y in corners]).buffer(self.off, 2)
             shapely.prepare(body)
-            i, j = numpy.divmod(numpy.nonzero(shapely.contains_xy(body, kx, ky))[0], 2 * reach + 1)
+            masks[h] = shapely.contains_xy(body, kx, ky)
+        fits = numpy.zeros((HEADINGS, n, m), bool)
+        if native.LIB is not None:
+            native.LIB.mb_fits(space.ctypes.data, n, m, masks.ctypes.data, HEADINGS, reach, fits.ctypes.data)
+            return fits  # (those reaching past the raster's edge not: outside inner)
+        out = numpy.fft.rfft2(~space)
+        for h in range(HEADINGS):
+            i, j = numpy.divmod(numpy.nonzero(masks[h])[0], side)
             mask = numpy.zeros((n, m))
             mask[(reach - i) % n, (reach - j) % m] = 1.0
             fits[h] = numpy.fft.irfft2(out * numpy.fft.rfft2(mask), (n, m)) < 0.5
@@ -206,6 +224,17 @@ class _Steps:
         self.parts = numpy.array([w[1].shape[1] for w in ways])
         self.last = numpy.cumsum(self.parts) - 1
         self.first = self.last - self.parts + 1
+        self.native = None
+        if native.LIB is not None:
+            dx, dy = (numpy.ascontiguousarray(v, float) for v in (self.dx, self.dy))
+            to, first, last = (numpy.ascontiguousarray(v, numpy.int32) for v in (self.to, self.first, self.last))
+            self.free = native.LIB.mb_steps_free
+            self.native = native.LIB.mb_steps_new(*dx.shape[:1], len(ways), dx.shape[1], *(v.ctypes.data for v in (
+                dx, dy, to, self.cost, first, last)))
+
+    def __del__(self) -> None:
+        if getattr(self, 'native', None) is not None:
+            self.free(self.native)
 
 
 class _Tree:
@@ -298,6 +327,21 @@ class _Tree:
             off[:len(self.off)] |= self.off
         self.off = off
 
+    def goals(self, w: '_Window') -> Tuple[numpy.ndarray, numpy.ndarray]:
+        """The states that are goals (w.goal) there may be a way out from: which, and what each is worth."""
+        x, y, h, par = self.states()[:4]
+        worth = numpy.where((par >= 0) & ~w.stuck[w.key(x, y, h)], w.goal(x, y, h), 0.0)
+        if self.off is not None:
+            worth[:len(self.off)][self.off] = 0.0
+        hit = numpy.nonzero(worth > 0)[0]
+        return hit, worth[hit]
+
+    def first_in(self, cells: numpy.ndarray, done: int) -> Optional[int]:
+        """The first state in one of cells (of those from done on, none of the others is)."""
+        x, y = (v[done:] for v in self.states()[:2])
+        hit = cells[(x + 0.5).astype(int), (y + 0.5).astype(int)]
+        return done + int(numpy.argmax(hit)) if hit.any() else None
+
     def way(self, i: int) -> List[State]:
         """The states from the start to state i, each step's parts in it."""
         x, y, h, par, by, _ = self.states()
@@ -309,6 +353,50 @@ class _Tree:
                 self.steps.dx[h[j], k], self.steps.dy[h[j], k], self.steps.to[h[j], k])])
             i = j
         return [(float(x[i]), float(y[i]), int(h[i]))] + [s for part in reversed(parts) for s in part]
+
+
+class _NativeTree(_Tree):
+    """The same, grown and kept in C++ (native.LIB)."""
+
+    def __init__(self, w: _Raster, steps: _Steps, x, y, h) -> None:
+        super().__init__(w, steps, x, y, h)
+        self.todo.clear()
+        self.free = native.LIB.mb_tree_free
+        x, y, h = (numpy.ascontiguousarray(v, t) for v, t in ((x, float), (y, float), (h, numpy.int64)))
+        self.tree = native.LIB.mb_tree_new(steps.native, *w.shape, *w.size, HEADINGS, KEY, BUCKET, self.seen.ctypes.data,
+                                           len(x), *(v.ctypes.data for v in (x, y, h)))
+
+    def __del__(self) -> None:
+        if getattr(self, 'tree', None) is not None:
+            self.free(self.tree)
+
+    def states(self) -> Tuple:
+        if not self.kept:  # (looked at anew after it has grown only)
+            at = (ctypes.c_void_p * 6)()
+            native.LIB.mb_tree_states(self.tree, at)
+            kinds = float, float, numpy.int16, numpy.int32, numpy.int8, float
+            self.kept = [tuple(native.view(p, self.size, t) for p, t in zip(at, kinds))]
+        return self.kept[0]
+
+    def grow(self, cost: float) -> int:
+        w, before, state = self.w, self.size, (ctypes.c_int64 * 3)()
+        while self.needs(cost):
+            check()  # (a planning stopped from outside ends here, progress.stoppable)
+            native.LIB.mb_tree_grow(self.tree, w.ok.ctypes.data, w.turns.ctypes.data, cost, GROWN, state)
+            self.kept = []
+            self.next, self.last, self.size = state
+        return self.size - before
+
+    def goals(self, w: '_Window') -> Tuple[numpy.ndarray, numpy.ndarray]:
+        which, worth = numpy.empty(self.size, numpy.int64), numpy.empty(self.size)
+        off = self.off if self.off is not None else numpy.zeros(0, bool)
+        n = native.LIB.mb_tree_goals(self.tree, *(v.ctypes.data for v in (w.stuck, w.gain, w.mine, w.blade)), w.least,
+                                     off.ctypes.data, len(off), which.ctypes.data, worth.ctypes.data)
+        return which[:n], worth[:n]
+
+    def first_in(self, cells: numpy.ndarray, done: int) -> Optional[int]:
+        i = native.LIB.mb_tree_first_in(self.tree, cells.ctypes.data, done)
+        return i if i >= 0 else None
 
 
 class Search:
@@ -339,7 +427,7 @@ class Search:
         self.steps, self.back = _Steps(ways), _Steps(back)
 
     def tree(self, w: _Raster, x, y, h) -> _Tree:
-        return _Tree(w, self.steps, x, y, h)
+        return (_Tree if self.steps.native is None else _NativeTree)(w, self.steps, x, y, h)
 
     def rim(self, w: _Window) -> Optional[_Tree]:
         """The states got to from where the mower turns any way (those it doesn't get back there from into w.stuck);
@@ -350,10 +438,10 @@ class Search:
         at = (numpy.tile(i, len(h)).astype(float), numpy.tile(j, len(h)).astype(float), numpy.repeat(h, len(i)))
         if not len(i):
             return None
-        back = _Tree(w, self.back, *at)
+        back = (_Tree if self.back.native is None else _NativeTree)(w, self.back, *at)
         self.grow(back, FAR)
         w.stuck |= ~back.seen
-        return self.tree(w, *at) if back.kept and w.goal(*back.states()[:3]).any() else None
+        return self.tree(w, *at) if back.size and w.goal(*back.states()[:3]).any() else None
 
     def grow(self, tree: _Tree, cost: float) -> None:
         self.states -= tree.grow(cost)
@@ -362,16 +450,15 @@ class Search:
         """The way out from s (None: none, kept in w.stuck with all it gets to)."""
         for _ in range(TRIES):
             tree = self.tree(w, *(numpy.array([v]) for v in s))
-            out: List[int] = []
-            while self.states > 0 and not out and not (tree.whole or tree.next * BUCKET > FAR):
+            out, done = None, 0
+            while self.states > 0 and out is None and not (tree.whole or tree.next * BUCKET > FAR):
                 self.grow(tree, min(FAR, tree.next * BUCKET + GROW))
-                x, y = tree.states()[:2]
-                out = numpy.nonzero(w.exit[(x + 0.5).astype(int), (y + 0.5).astype(int)])[0].tolist()
-            if not out:
+                out, done = tree.first_in(w.exit, done) if tree.size else None, tree.size
+            if out is None:
                 if tree.whole:
                     w.stuck |= tree.seen
                 break
-            way = tree.way(out[0])
+            way = tree.way(out)
             if w.bad(way) is None:
                 return way[1:]
         w.stuck[w.key(*(numpy.array([v]) for v in s))] = True
@@ -381,21 +468,19 @@ class Search:
         """The way to a goal (w.goal) at most far m away there's a way out from, and that way: of the nearest and those
         up to AHEAD further the one worth the most for its way."""
         while self.states > 0:
-            if not tree.kept:
+            if not tree.size:
                 self.grow(tree, 0.0)
-            x, y, h, par, _, cost = tree.states()
-            worth = numpy.where((par >= 0) & ~w.stuck[w.key(x, y, h)], w.goal(x, y, h), 0.0)
-            if tree.off is not None:
-                worth[:len(tree.off)][tree.off] = 0.0
-            hit = numpy.nonzero(worth > 0)[0]
+            hit, worth = tree.goals(w)
+            x, y, h, _, _, cost = tree.states()
             least = float(cost[hit].min()) if len(hit) else math.inf
             if tree.needs(min(least + AHEAD, far)):
                 self.grow(tree, min(least + AHEAD, tree.next * BUCKET + GROW, far))
                 continue
-            hit = hit[cost[hit] <= min(least + AHEAD, far)]
+            near = cost[hit] <= min(least + AHEAD, far)
+            hit, worth = hit[near], worth[near]
             if not len(hit):
                 return None
-            for i in hit[numpy.lexsort((hit, -worth[hit] / (cost[hit] + 0.5)))]:
+            for i in hit[numpy.lexsort((hit, -worth / (cost[hit] + 0.5)))]:
                 if w.stuck[w.key(x[i:i + 1], y[i:i + 1], h[i:i + 1])][0]:
                     continue
                 way = tree.way(int(i))

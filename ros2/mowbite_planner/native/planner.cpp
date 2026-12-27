@@ -1,0 +1,545 @@
+// The planner's inner loops (see mowbite_planner/native.py): the same steps on doubles as the Python they stand in for,
+// so the same plans, to the bit. Built without contracting to fused multiply-adds (-ffp-contract=off): those round
+// once where Python rounds twice.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <map>
+#include <vector>
+
+extern "C" int32_t mb_version() { return 1; }
+
+// --- nooks.py: the search's tree ------------------------------------------------------------------------------------
+
+namespace {
+
+struct Item {
+  double x, y, cost;
+  int32_t par;
+  int16_t h;
+  int8_t by;
+};
+
+struct Steps {
+  int32_t ways, total;             // steps, parts of all of them
+  std::vector<double> dx, dy, cost;  // [heading * total + part], [step]
+  std::vector<int32_t> to, first, last;
+};
+
+struct Tree {
+  int64_t n, m, kn, km;  // cells, keys
+  int32_t headings, key;
+  double bucket;
+  const Steps* steps;
+  uint8_t* seen;  // (Python's)
+  std::map<int64_t, std::vector<Item>> todo;
+  int64_t next = 0, last = 0;
+  std::vector<double> x, y, cost;
+  std::vector<int16_t> h;
+  std::vector<int32_t> par;
+  std::vector<int8_t> by;
+
+  int64_t key_of(double px, double py, int64_t head) const {
+    return (head * kn + int64_t(px + 0.5) / key) * km + int64_t(py + 0.5) / key;
+  }
+};
+
+}  // namespace
+
+extern "C" {
+
+void* mb_steps_new(int32_t headings, int32_t ways, int32_t total, const double* dx, const double* dy,
+                   const int32_t* to, const double* cost, const int32_t* first, const int32_t* last) {
+  Steps* s = new Steps;
+  s->ways = ways;
+  s->total = total;
+  const size_t all = size_t(headings) * total;
+  s->dx.assign(dx, dx + all);
+  s->dy.assign(dy, dy + all);
+  s->to.assign(to, to + all);
+  s->cost.assign(cost, cost + ways);
+  s->first.assign(first, first + ways);
+  s->last.assign(last, last + ways);
+  return s;
+}
+
+void mb_steps_free(void* s) { delete static_cast<Steps*>(s); }
+
+void* mb_tree_new(const void* steps, int64_t n, int64_t m, int64_t kn, int64_t km, int32_t headings, int32_t key,
+                  double bucket, uint8_t* seen, int64_t count, const double* x, const double* y, const int64_t* h) {
+  Tree* t = new Tree;
+  t->n = n;
+  t->m = m;
+  t->kn = kn;
+  t->km = km;
+  t->headings = headings;
+  t->key = key;
+  t->bucket = bucket;
+  t->steps = static_cast<const Steps*>(steps);
+  t->seen = seen;
+  std::vector<Item>& v = t->todo[0];
+  v.reserve(count);
+  for (int64_t i = 0; i < count; ++i) v.push_back({x[i], y[i], 0.0, -1, int16_t(h[i]), -1});
+  return t;
+}
+
+void mb_tree_free(void* t) { delete static_cast<Tree*>(t); }
+
+// Up to cost (m), or till about `most` states more are in (then to be called again): state[0..2] the next bucket, the
+// last there is any in, how many states there are.
+void mb_tree_grow(void* tree, const uint8_t* ok, const uint8_t* turns, double cost, int64_t most, int64_t* state) {
+  Tree& t = *static_cast<Tree*>(tree);
+  const Steps& s = *t.steps;
+  const int64_t cells = int64_t(t.headings) * t.n * t.m;
+  const size_t before = t.x.size();
+  while (double(t.next) <= std::min(double(t.last), cost / t.bucket) && int64_t(t.x.size() - before) < most) {
+    const int64_t b = t.next++;
+    auto it = t.todo.find(b);
+    if (it == t.todo.end()) continue;
+    const std::vector<Item> now = std::move(it->second);
+    t.todo.erase(it);
+    const size_t at = t.x.size();
+    for (const Item& i : now) {
+      uint8_t& seen = t.seen[t.key_of(i.x, i.y, i.h)];
+      if (seen) continue;
+      seen = 1;
+      t.x.push_back(i.x);
+      t.y.push_back(i.y);
+      t.h.push_back(i.h);
+      t.par.push_back(i.par);
+      t.by.push_back(i.by);
+      t.cost.push_back(i.cost);
+    }
+    for (size_t i = at; i < t.x.size(); ++i) {
+      const double x = t.x[i], y = t.y[i], c = t.cost[i];
+      const double *dx = &s.dx[size_t(t.h[i]) * s.total], *dy = &s.dy[size_t(t.h[i]) * s.total];
+      const int32_t* to = &s.to[size_t(t.h[i]) * s.total];
+      for (int32_t q = 0; q < s.ways; ++q) {
+        const uint8_t* good = q ? turns : ok;  // (the first step goes straight on)
+        bool all = true;
+        for (int32_t k = s.first[q]; k <= s.last[q] && all; ++k) {
+          const int64_t cell = (to[k] * t.n + int64_t(x + dx[k] + 0.5)) * t.m + int64_t(y + dy[k] + 0.5);
+          all = cell >= 0 && cell < cells && good[cell];
+        }
+        if (!all) continue;
+        const int32_t j = s.last[q];
+        const double x2 = x + dx[j], y2 = y + dy[j], c2 = c + s.cost[q];
+        if (t.seen[t.key_of(x2, y2, to[j])]) continue;
+        const int64_t into = std::max(int64_t(std::nearbyint(c2 / t.bucket)), b + 1);
+        t.todo[into].push_back({x2, y2, c2, int32_t(i), int16_t(to[j]), int8_t(q)});
+        t.last = std::max(t.last, into);
+      }
+    }
+  }
+  state[0] = t.next;
+  state[1] = t.last;
+  state[2] = int64_t(t.x.size());
+}
+
+// Where the states are kept (till the tree grows on): x, y, heading, the state before, the step from there, the cost.
+void mb_tree_states(void* tree, const void** out) {
+  Tree& t = *static_cast<Tree*>(tree);
+  out[0] = t.x.data();
+  out[1] = t.y.data();
+  out[2] = t.h.data();
+  out[3] = t.par.data();
+  out[4] = t.by.data();
+  out[5] = t.cost.data();
+}
+
+// The states got to that are goals (nooks.Search.nearest): which and what they're worth, how many.
+int64_t mb_tree_goals(void* tree, const uint8_t* stuck, const double* gain, const uint8_t* mine, const double* blade,
+                      double least, const uint8_t* off, int64_t offs, int64_t* which, double* worth) {
+  const Tree& t = *static_cast<Tree*>(tree);
+  int64_t found = 0;
+  for (size_t i = 0; i < t.x.size(); ++i) {
+    if (t.par[i] < 0 || (int64_t(i) < offs && off[i])) continue;
+    const int64_t a = int64_t(t.x[i] + blade[2 * t.h[i]] + 0.5), b = int64_t(t.y[i] + blade[2 * t.h[i] + 1] + 0.5);
+    const int64_t cell = a * t.m + b;
+    if (!mine[cell] || !(gain[cell] >= least) || !(gain[cell] > 0.0)) continue;
+    if (stuck[t.key_of(t.x[i], t.y[i], t.h[i])]) continue;
+    which[found] = int64_t(i);
+    worth[found++] = gain[cell];
+  }
+  return found;
+}
+
+// The first state from `from` on in one of cells, -1: none.
+int64_t mb_tree_first_in(void* tree, const uint8_t* cells, int64_t from) {
+  const Tree& t = *static_cast<Tree*>(tree);
+  for (size_t i = size_t(from); i < t.x.size(); ++i)
+    if (cells[int64_t(t.x[i] + 0.5) * t.m + int64_t(t.y[i] + 0.5)]) return int64_t(i);
+  return -1;
+}
+
+// --- nooks.py: where the body fits ----------------------------------------------------------------------------------
+
+// For each cell of space (n x m) whether every cell (i, j) of mask (2 reach + 1 a side, its middle on the cell) lies in
+// space, those reaching past the edge not. 64 cells at once.
+void mb_fits(const uint8_t* space, int64_t n, int64_t m, const uint8_t* masks, int32_t count, int32_t reach,
+             uint8_t* out) {
+  const int32_t side = 2 * reach + 1;
+  const int64_t words = (m + 63) / 64 + 1;
+  int32_t levels = 1;
+  while ((1 << levels) <= side) ++levels;
+  // runs[k]: bit j of a row: whether any of the 2^k cells from j on isn't in space
+  std::vector<std::vector<uint64_t>> runs(levels, std::vector<uint64_t>(size_t(n * words), ~uint64_t(0)));
+  for (int64_t i = 0; i < n; ++i)
+    for (int64_t j = 0; j < m; ++j)
+      if (space[i * m + j]) runs[0][size_t(i * words + j / 64)] &= ~(uint64_t(1) << (j % 64));
+  auto shifted = [&](const uint64_t* row, int64_t by, int64_t w) -> uint64_t {  // word w of row's cells `by` further on
+    const int64_t bit = w * 64 + by, a = bit >> 6;
+    const int r = int(bit & 63);
+    const uint64_t lo = a >= 0 && a < words ? row[a] : ~uint64_t(0);
+    if (!r) return lo;
+    const uint64_t hi = a + 1 >= 0 && a + 1 < words ? row[a + 1] : ~uint64_t(0);
+    return (lo >> r) | (hi << (64 - r));
+  };
+  for (int32_t k = 1; k < levels; ++k)
+    for (int64_t i = 0; i < n; ++i) {
+      const uint64_t* from = &runs[k - 1][size_t(i * words)];
+      uint64_t* into = &runs[k][size_t(i * words)];
+      for (int64_t w = 0; w < words; ++w) into[w] = from[w] | shifted(from, int64_t(1) << (k - 1), w);
+    }
+  std::vector<uint64_t> bad(static_cast<size_t>(words));
+  for (int32_t h = 0; h < count; ++h) {
+    const uint8_t* mask = masks + size_t(h) * side * side;
+    struct Run { int32_t row, a, b, k; };
+    std::vector<Run> all;
+    for (int32_t i = 0; i < side; ++i)
+      for (int32_t j = 0; j < side; ++j) {
+        if (!mask[i * side + j]) continue;
+        int32_t e = j;
+        while (e + 1 < side && mask[i * side + e + 1]) ++e;
+        int32_t k = 0;
+        while ((2 << k) <= e - j + 1) ++k;
+        all.push_back({i - reach, j - reach, e - reach + 1 - (1 << k), k});
+        j = e;
+      }
+    for (int64_t i = 0; i < n; ++i) {
+      std::fill(bad.begin(), bad.end(), 0);
+      for (const Run& r : all) {
+        if (i + r.row < 0 || i + r.row >= n) {
+          std::fill(bad.begin(), bad.end(), ~uint64_t(0));
+          break;
+        }
+        const uint64_t* row = &runs[r.k][size_t((i + r.row) * words)];
+        for (int64_t w = 0; w < words; ++w) bad[size_t(w)] |= shifted(row, r.a, w) | shifted(row, r.b, w);
+      }
+      uint8_t* o = out + (h * n + i) * m;
+      for (int64_t j = 0; j < m; ++j) o[j] = !((bad[size_t(j / 64)] >> (j % 64)) & 1);
+    }
+  }
+}
+
+// Which points (x0 + i step, y0 + j step), as numpy works them out, lie in the polygon whose rings' edges are given
+// (x1, y1, x2, y2 each): 1 in, 0 not, 2: too close to an edge to say here.
+void mb_grid_in(const double* edges, int64_t count, const double* xs, int64_t n, const double* ys, int64_t m,
+                uint8_t* out) {
+  const double near = 1e-7;
+  std::vector<int32_t> flips(static_cast<size_t>(m + 1));
+  std::vector<std::vector<int64_t>> by(static_cast<size_t>(n));  // (the edges of each column)
+  for (int64_t e = 0; e < count; ++e) {
+    const double lo = std::min(edges[4 * e], edges[4 * e + 2]) - near, hi = std::max(edges[4 * e], edges[4 * e + 2]) + near;
+    for (int64_t i = std::lower_bound(xs, xs + n, lo) - xs; i < n && xs[i] <= hi; ++i) by[size_t(i)].push_back(e);
+  }
+  for (int64_t i = 0; i < n; ++i) {
+    const double x = xs[i];
+    uint8_t* o = out + i * m;
+    std::fill(flips.begin(), flips.end(), 0);
+    std::memset(o, 0, size_t(m));
+    for (int64_t e : by[size_t(i)]) {
+      const double *p = edges + 4 * e, x1 = p[0], y1 = p[1], x2 = p[2], y2 = p[3];
+      double lo, hi;  // (where the edge is within near of the column)
+      if (std::fabs(x2 - x1) <= 4.0 * near) {
+        lo = std::min(y1, y2);
+        hi = std::max(y1, y2);
+      } else {
+        const double a = (std::max(std::min(x1, x2), x - near) - x1) / (x2 - x1);
+        const double b = (std::min(std::max(x1, x2), x + near) - x1) / (x2 - x1);
+        const double ya = y1 + a * (y2 - y1), yb = y1 + b * (y2 - y1);
+        lo = std::min(ya, yb);
+        hi = std::max(ya, yb);
+      }
+      for (int64_t j = std::lower_bound(ys, ys + m, lo - near) - ys; j < m && ys[j] <= hi + near; ++j) o[j] = 2;
+      if ((x1 <= x) != (x2 <= x)) {
+        const double y = y1 + (x - x1) / (x2 - x1) * (y2 - y1);
+        ++flips[size_t(std::lower_bound(ys, ys + m, y) - ys)];
+      }
+    }
+    int32_t odd = 0;
+    for (int64_t j = 0; j < m; ++j) {
+      odd ^= flips[size_t(j)] & 1;
+      if (o[j] != 2) o[j] = uint8_t(odd);
+    }
+  }
+}
+
+}  // extern "C"
+
+// --- footprint.py: whether the body lies in its space ---------------------------------------------------------------
+
+namespace {
+
+// m: closer to touching than this isn't said here (UNSURE), GEOS works it out exactly then
+const double TOUCH = 1e-9;
+enum Answer : uint8_t { NO = 0, YES = 1, UNSURE = 2 };
+
+struct Edge { double x1, y1, x2, y2; };
+struct Pt { double x, y; };
+
+// The edges of an area, looked up by place.
+class Area {
+ public:
+  Area(const double* e, int64_t count) {
+    for (int64_t k = 0; k < count; ++k)
+      if (e[4 * k] != e[4 * k + 2] || e[4 * k + 1] != e[4 * k + 3])
+        edges_.push_back({e[4 * k], e[4 * k + 1], e[4 * k + 2], e[4 * k + 3]});
+    x0_ = y0_ = std::numeric_limits<double>::infinity();
+    double x1 = -x0_, y1 = -y0_;
+    for (const Edge& g : edges_) {
+      x0_ = std::min(x0_, std::min(g.x1, g.x2));
+      y0_ = std::min(y0_, std::min(g.y1, g.y2));
+      x1 = std::max(x1, std::max(g.x1, g.x2));
+      y1 = std::max(y1, std::max(g.y1, g.y2));
+    }
+    if (edges_.empty()) x0_ = y0_ = x1 = y1 = 0.0;
+    x0_ -= SIDE;
+    y0_ -= SIDE;
+    nx_ = int64_t((x1 - x0_) / SIDE) + 2;
+    ny_ = int64_t((y1 - y0_) / SIDE) + 2;
+    rows_.resize(size_t(ny_));
+    cells_.resize(size_t(nx_ * ny_));
+    for (size_t k = 0; k < edges_.size(); ++k) {
+      const Edge& g = edges_[k];
+      const int64_t a = row(std::min(g.y1, g.y2) - 1e-6), b = row(std::max(g.y1, g.y2) + 1e-6);
+      for (int64_t j = std::max<int64_t>(a, 0); j <= std::min(b, ny_ - 1); ++j) {
+        rows_[size_t(j)].push_back(int32_t(k));
+        // (the columns the edge is in on this row)
+        double lo = std::min(g.x1, g.x2), hi = std::max(g.x1, g.x2);
+        if (std::fabs(g.y2 - g.y1) > 1e-6) {
+          const double t1 = (y0_ + double(j) * SIDE - 1e-6 - g.y1) / (g.y2 - g.y1);
+          const double t2 = (y0_ + double(j + 1) * SIDE + 1e-6 - g.y1) / (g.y2 - g.y1);
+          const double u = g.x1 + std::min(std::max(t1, 0.0), 1.0) * (g.x2 - g.x1);
+          const double v = g.x1 + std::min(std::max(t2, 0.0), 1.0) * (g.x2 - g.x1);
+          lo = std::min(u, v);
+          hi = std::max(u, v);
+        }
+        for (int64_t i = std::max<int64_t>(col(lo - 1e-6), 0); i <= std::min(col(hi + 1e-6), nx_ - 1); ++i)
+          cells_[size_t(j * nx_ + i)].push_back(int32_t(k));
+      }
+    }
+    mark_.assign(edges_.size(), 0);
+  }
+
+  // Whether (x, y) lies in it.
+  Answer has(double x, double y) const {
+    if (!(std::fabs(x) < 1e6 && std::fabs(y) < 1e6)) return UNSURE;
+    const int64_t j = row(y);
+    if (j < 0 || j >= ny_) return NO;
+    bool in = false;
+    for (int32_t k : rows_[size_t(j)]) {
+      const Edge& g = edges_[size_t(k)];
+      if (y < std::min(g.y1, g.y2) - TOUCH || y > std::max(g.y1, g.y2) + TOUCH) continue;
+      if (x > std::max(g.x1, g.x2) + TOUCH) continue;  // (left of it)
+      const double dx = g.x2 - g.x1, dy = g.y2 - g.y1, side = dx * (y - g.y1) - dy * (x - g.x1);
+      if (x >= std::min(g.x1, g.x2) - TOUCH && std::fabs(side) <= 2.0 * TOUCH * std::hypot(dx, dy)) return UNSURE;
+      if ((g.y1 <= y) != (g.y2 <= y) && (dy > 0.0) == (side > 0.0)) in = !in;
+    }
+    return in ? YES : NO;
+  }
+
+  // Whether all of the polygon p (corners one after the other) lies in it.
+  Answer covers(const std::vector<Pt>& p) {
+    const size_t n = p.size();
+    double x0 = p[0].x, x1 = x0, y0 = p[0].y, y1 = y0;
+    for (const Pt& q : p) {
+      if (!(std::fabs(q.x) < 1e6 && std::fabs(q.y) < 1e6)) return UNSURE;
+      x0 = std::min(x0, q.x);
+      x1 = std::max(x1, q.x);
+      y0 = std::min(y0, q.y);
+      y1 = std::max(y1, q.y);
+    }
+    len_.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+      const Pt &a = p[i], &b = p[(i + 1) % n];
+      len_[i] = std::hypot(b.x - a.x, b.y - a.y);
+      if (len_[i] < 1e-6) return UNSURE;
+    }
+    ++now_;
+    bool unsure = false;
+    for (int64_t j = std::max<int64_t>(row(y0 - 1e-6), 0); j <= std::min(row(y1 + 1e-6), ny_ - 1); ++j)
+      for (int64_t i = std::max<int64_t>(col(x0 - 1e-6), 0); i <= std::min(col(x1 + 1e-6), nx_ - 1); ++i)
+        for (int32_t k : cells_[size_t(j * nx_ + i)]) {
+          if (mark_[size_t(k)] == now_) continue;
+          mark_[size_t(k)] = now_;
+          const Edge& g = edges_[size_t(k)];
+          if (std::max(g.x1, g.x2) < x0 - TOUCH || std::min(g.x1, g.x2) > x1 + TOUCH ||
+              std::max(g.y1, g.y2) < y0 - TOUCH || std::min(g.y1, g.y2) > y1 + TOUCH)
+            continue;
+          const double ex = g.x2 - g.x1, ey = g.y2 - g.y1, el = TOUCH * std::hypot(ex, ey);
+          bool in = false;  // (the edge's first end in the polygon)
+          for (size_t c = 0; c < n; ++c) {
+            const Pt &a = p[c], &b = p[(c + 1) % n];
+            const double dx = b.x - a.x, dy = b.y - a.y, dl = TOUCH * len_[c];
+            const double s1 = dx * (g.y1 - a.y) - dy * (g.x1 - a.x), s2 = dx * (g.y2 - a.y) - dy * (g.x2 - a.x);
+            if ((a.y <= g.y1) != (b.y <= g.y1) && (dy > 0.0) == (s1 > 0.0)) in = !in;
+            if ((s1 > dl && s2 > dl) || (s1 < -dl && s2 < -dl)) continue;
+            const double s3 = ex * (a.y - g.y1) - ey * (a.x - g.x1), s4 = ex * (b.y - g.y1) - ey * (b.x - g.x1);
+            if ((s3 > el && s4 > el) || (s3 < -el && s4 < -el)) continue;
+            if (std::fabs(s1) > dl && std::fabs(s2) > dl && std::fabs(s3) > el && std::fabs(s4) > el) return NO;
+            unsure = true;
+          }
+          if (in && !unsure) return NO;  // (nothing of the polygon's edges touches it: a hole in the body)
+        }
+    return unsure ? UNSURE : has(p[0].x, p[0].y);
+  }
+
+ private:
+  static constexpr double SIDE = 0.2;
+  int64_t row(double y) const { return int64_t(std::floor((y - y0_) / SIDE)); }
+  int64_t col(double x) const { return int64_t(std::floor((x - x0_) / SIDE)); }
+  std::vector<Edge> edges_;
+  double x0_, y0_;
+  int64_t nx_, ny_;
+  std::vector<std::vector<int32_t>> rows_, cells_;
+  std::vector<int64_t> mark_;
+  int64_t now_ = 0;
+  std::vector<double> len_;
+};
+
+// The convex hull of p (turning left), points on its sides left out.
+std::vector<Pt> hull(std::vector<Pt> p) {
+  std::sort(p.begin(), p.end(), [](const Pt& a, const Pt& b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+  p.erase(std::unique(p.begin(), p.end(), [](const Pt& a, const Pt& b) {  // (the same place but for the rounding)
+    return std::fabs(a.x - b.x) < 1e-12 && std::fabs(a.y - b.y) < 1e-12;
+  }), p.end());
+  std::vector<Pt> h(2 * p.size() + 1);
+  size_t k = 0;
+  auto left = [&](const Pt& c) {
+    const Pt &a = h[k - 2], &b = h[k - 1];
+    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > 1e-14;
+  };
+  for (size_t i = 0; i < p.size(); ++i) {
+    while (k >= 2 && !left(p[i])) --k;
+    h[k++] = p[i];
+  }
+  for (size_t i = p.size() - 1, t = k + 1; i-- > 0;) {
+    while (k >= t && !left(p[i])) --k;
+    h[k++] = p[i];
+  }
+  h.resize(k > 1 ? k - 1 : k);
+  return h;
+}
+
+struct Body {
+  Area space;
+  std::vector<Pt> corners;
+  bool blade = false;
+  Area over;  // the zone the blade's middle keeps out of
+  double ahead = 0.0, left = 0.0, turn = 0.0;
+  std::vector<Pt> at;
+
+  void place(double x, double y, double yaw, std::vector<Pt>& out) const {
+    const double c = std::cos(yaw), s = std::sin(yaw);
+    for (const Pt& q : corners) out.push_back({x + c * q.x - s * q.y, y + s * q.x + c * q.y});
+  }
+};
+
+}  // namespace
+
+extern "C" {
+
+void* mb_body_new(const double* edges, int64_t count, const double* corners, int32_t n, const double* over,
+                  int64_t overs, double ahead, double left, double turn) {
+  Body* b = new Body{Area(edges, count), {}, overs > 0, Area(over, overs), ahead, left, turn, {}};
+  for (int32_t k = 0; k < n; ++k) b->corners.push_back({corners[2 * k], corners[2 * k + 1]});
+  return b;
+}
+
+void mb_body_free(void* b) { delete static_cast<Body*>(b); }
+
+// For each pose (x, y, yaw) whether the body fits there and the blade's off its zone: 1, 0, 2 where it's too close to
+// touching to say.
+void mb_body_fit(void* body, const double* poses, int64_t n, uint8_t* out) {
+  Body& b = *static_cast<Body*>(body);
+  for (int64_t k = 0; k < n; ++k) {
+    const double x = poses[3 * k], y = poses[3 * k + 1], yaw = poses[3 * k + 2];
+    b.at.clear();
+    b.place(x, y, yaw, b.at);
+    uint8_t got = b.space.covers(b.at);
+    if (got != NO && b.blade)
+      for (int i = b.turn != 0.0 ? -1 : 0; i <= (b.turn != 0.0 ? 1 : 0) && got != NO; ++i) {
+        const double c = std::cos(yaw + i * b.turn), s = std::sin(yaw + i * b.turn);
+        const Answer in = b.over.has(x + b.ahead * c - b.left * s, y + b.ahead * s + b.left * c);
+        if (in == YES) got = NO;
+        if (in == UNSURE) got = UNSURE;
+      }
+    out[k] = got;
+  }
+}
+
+// How many of the poses fit before the first that doesn't, -1 where that's too close to say.
+int64_t mb_body_fitting(void* body, const double* poses, int64_t n) {
+  for (int64_t k = 0; k < n; ++k) {
+    uint8_t got;
+    mb_body_fit(body, poses + 3 * k, 1, &got);
+    if (got != YES) return got == NO ? k : -1;
+  }
+  return n;
+}
+
+// Whether the body (without the blade) fits turning on the spot at (x, y) from each of yaws to the next, anywhere from
+// there to (dx, dy) back (hulls 0: at each of yaws there, no more): 1, 0, 2 as above.
+int32_t mb_body_turns(void* body, double x, double y, const double* yaws, int64_t n, double dx, double dy,
+                      int32_t hulls) {
+  Body& b = *static_cast<Body*>(body);
+  int32_t got = YES;
+  for (int64_t k = 0; k < (hulls ? n - 1 : n); ++k) {
+    b.at.clear();
+    b.place(x, y, yaws[k], b.at);
+    if (hulls) {
+      b.place(x, y, yaws[k + 1], b.at);
+      const size_t m = b.at.size();
+      for (size_t i = 0; i < m; ++i) b.at.push_back({b.at[i].x - dx, b.at[i].y - dy});
+    }
+    const Answer in = b.space.covers(hulls ? hull(b.at) : b.at);
+    if (in == NO) return NO;
+    if (in == UNSURE) got = UNSURE;
+  }
+  return got;
+}
+
+// --- pursuit.py: _Ring.project --------------------------------------------------------------------------------------
+
+// legs: ax, ay, dx, dy, length squared, length, where it starts along the ring, each; cum: where each point is along it
+void mb_project(const double* legs, const double* cum, int64_t n, double length, double x, double y, double u0,
+                double span, double* out) {
+  double best = std::numeric_limits<double>::infinity(), found = u0;
+  const double lo = u0 - 0.25 * span, hi = u0 + span;
+  const double offs[3] = {-length, 0.0, length};
+  volatile double two = 2.0;  // (Python's ** is pow, now and then a bit off the product)
+  for (double off : offs) {
+    const int64_t a = std::max<int64_t>(0, (std::upper_bound(cum, cum + n + 1, lo - off) - cum) - 1);
+    const int64_t b = std::min<int64_t>(n, (std::lower_bound(cum, cum + n + 1, hi - off) - cum) + 1);
+    for (int64_t k = a; k < b; ++k) {
+      const double* l = legs + 7 * k;
+      double t = l[4] < 1e-18 ? 0.0 : ((x - l[0]) * l[2] + (y - l[1]) * l[3]) / l[4];
+      if (!(0.0 < t && t < 1.0)) t = t >= 1.0 ? 1.0 : 0.0;
+      const double d = std::pow(l[0] + t * l[2] - x, two) + std::pow(l[1] + t * l[3] - y, two);
+      if (d < best) {
+        const double u = l[6] + t * l[5] + off;
+        if (lo <= u && u <= hi) {
+          best = d;
+          found = u;
+        }
+      }
+    }
+  }
+  out[0] = found;
+  out[1] = std::sqrt(best);
+}
+
+}  // extern "C"

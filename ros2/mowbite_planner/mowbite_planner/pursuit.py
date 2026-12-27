@@ -4,12 +4,15 @@ from further back with the pursuit looking further ahead. The ring (_Ring), wher
 (_inside)."""
 
 import bisect
+import ctypes
 import math
 from typing import Callable, List, Optional, Sequence, Tuple
 
+import numpy
 from shapely.geometry import Point, Polygon
 from shapely.prepared import prep
 
+from . import native
 from .config import XY
 from .mathutil import Pose2D, normalize_angle
 from .progress import check
@@ -56,6 +59,9 @@ class _Ring:
             dx, dy = bx - ax, by - ay
             ll = dx * dx + dy * dy
             self.legs.append((ax, ay, dx, dy, ll, math.sqrt(ll), at))
+        if native.LIB is not None:
+            self._kept = numpy.array(self.legs, float), numpy.array(self.cum), (ctypes.c_double * 2)()
+            self._of = self._kept[0].ctypes.data, self._kept[1].ctypes.data, len(self.legs), self.length
 
     def at(self, u: float) -> XY:
         u %= self.length
@@ -70,6 +76,10 @@ class _Ring:
 
     def project(self, x: float, y: float, u0: float, span: float) -> Tuple[float, float]:
         """(the length along it of the point closest to (x, y) from u0 - span / 4 to u0 + span, the distance)."""
+        if native.LIB is not None:
+            out = self._kept[2]
+            native.LIB.mb_project(*self._of, x, y, u0, span, out)
+            return out[0], out[1]
         best, found = math.inf, u0
         lo, hi = u0 - 0.25 * span, u0 + span
         n = len(self.pts) - 1

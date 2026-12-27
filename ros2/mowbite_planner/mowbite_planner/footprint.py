@@ -11,6 +11,7 @@ from shapely.geometry import MultiPoint, Point, Polygon, box
 from shapely.ops import clip_by_rect, polylabel, unary_union
 from shapely.prepared import prep
 
+from . import native
 from .geometry import QUAD_SEGS, polygons as pieces
 from .mathutil import angle_diff, normalize_angle
 from .progress import check
@@ -267,24 +268,9 @@ class Footprint:
         self.reach = max(math.hypot(x, y) for x, y in self.corners)
         self.space = space
         self._space = prep(space)
-        # the front half and the rear half (of the rectangle round the body) each lie in a circle round their middle:
-        # with both middles in here the body fits
-        quarter = 0.25 * (self.front + self.rear)
-        self._middles = (self.front - quarter, quarter - self.rear)  # m ahead of the centre
-        radius = math.hypot(quarter, self.half)
-        # (back: the zones that much further in, a centre in one fits anywhere within back of it, see turning)
-        self.back = back
-        halves = space.buffer(-(radius + back) / KEEP_OFF, 4)
-        self._halves = None if halves.is_empty else _Zone(halves)
-        # a centre in here fits whatever way it faces, reach off the edges (that much less off the zone above, quicker
-        # than off the edges themselves; off them where the body doesn't reach as far as the circles, a round one)
-        self.anywhere = halves.buffer(-(self.reach - radius) / KEEP_OFF, 4) if self.reach >= radius else \
-            space.buffer(-(self.reach + back) / KEEP_OFF, 4)
-        # (blade: and the blade off the areas not to mow next to the area, see Blade)
-        self.blade = blade
-        if blade is not None:
-            self.anywhere = self.anywhere.difference(blade.near.buffer(back / KEEP_OFF, 4) if back else blade.near)
-        self._safe = None if self.anywhere.is_empty else _Zone(self.anywhere)
+        self.back, self.blade = back, blade
+        self._zones: Optional[tuple] = None
+        self._body = native.Body.of(space, self.corners, blade)
         # turning on the spot (fits_turn) the body keeps spin_margin further off the edges, from SPIN_BACK before on,
         # on a turn between lanes (OnTurn) at the pose
         self.spin_margin = spin_margin
@@ -298,6 +284,46 @@ class Footprint:
         self._plain: Optional['Footprint'] = None
         self._spun: dict = {}
         self._swung: dict = {}
+
+    def zones(self) -> tuple:
+        """(m ahead of the centre the middles of the body's front and rear half lie, where with both in there it fits,
+        where it fits whatever way it faces): _Zones, None without any, worked out when they're first asked for."""
+        if self._zones is None:
+            space, back, blade = self.space, self.back, self.blade
+            # the front half and the rear half (of the rectangle round the body) each lie in a circle round their
+            # middle: with both middles in here the body fits
+            quarter = 0.25 * (self.front + self.rear)
+            radius = math.hypot(quarter, self.half)
+            # (back: the zones that much further in, a centre in one fits anywhere within back of it, see turning)
+            halves = space.buffer(-(radius + back) / KEEP_OFF, 4)
+            # a centre in here fits whatever way it faces, reach off the edges (that much less off the zone above,
+            # quicker than off the edges themselves; off them where the body doesn't reach as far as the circles, a
+            # round one)
+            anywhere = halves.buffer(-(self.reach - radius) / KEEP_OFF, 4) if self.reach >= radius else \
+                space.buffer(-(self.reach + back) / KEEP_OFF, 4)
+            # (blade: and the blade off the areas not to mow next to the area, see Blade)
+            if blade is not None:
+                anywhere = anywhere.difference(blade.near.buffer(back / KEEP_OFF, 4) if back else blade.near)
+            self._zones = (self.front - quarter, quarter - self.rear), None if halves.is_empty else _Zone(halves), \
+                None if anywhere.is_empty else _Zone(anywhere), anywhere
+        return self._zones
+
+    @property
+    def _middles(self) -> tuple:
+        return self.zones()[0]
+
+    @property
+    def _halves(self) -> Optional[_Zone]:
+        return self.zones()[1]
+
+    @property
+    def _safe(self) -> Optional[_Zone]:
+        return self.zones()[2]
+
+    @property
+    def anywhere(self):
+        """Where the centre fits whatever way it faces."""
+        return self.zones()[3]
 
     def spun(self, spin_margin: float) -> 'Footprint':
         """The same body in the same space keeping spin_margin turning (itself where that's its own)."""
@@ -384,6 +410,10 @@ class Footprint:
 
     def fitting(self, poses: Sequence[Tuple[float, float, float]]) -> int:
         """At how many of poses ((x, y, yaw), one after the other) fits_pose before the first where it doesn't."""
+        if self._body is not None:
+            got = self._body.fitting(poses)
+            if got >= 0:
+                return got
         kept = self._pose_kept
         new = [p for p in poses if p not in kept]
         if new:
@@ -425,6 +455,8 @@ class Footprint:
                 on = iter(self.turning.fit([p for p, t in zip(poses, turn) if t]))
                 rest = iter(self.fit([p for p, t in zip(poses, turn) if not t]))
                 return [next(on) if t else next(rest) for t in turn]
+        if self._body is not None:
+            return self._fit(poses)
         keys, kept = [(p.x, p.y, p.yaw) for p in poses], self._fit_kept
         fit = list(map(kept.get, keys))
         if None in fit:
@@ -438,6 +470,15 @@ class Footprint:
 
     def _fit(self, poses: List[Tuple[float, float, float]]) -> List[bool]:
         # (fit of each (x, y, yaw), none twice)
+        if self._body is not None:
+            got = self._body.fit(poses)
+            if 2 not in got:
+                return [g == 1 for g in got]
+            rest = iter(self._fit_exact([tuple(p) for p, g in zip(poses, got) if g == 2]))
+            return [next(rest) if g == 2 else g == 1 for g in got]
+        return self._fit_exact(poses)
+
+    def _fit_exact(self, poses: List[Tuple[float, float, float]]) -> List[bool]:
         if contains_xy is not None:
             has = self._safe.look() if self._safe is not None else None
             safe = [has(x, y) for x, y, _ in poses] if has is not None else [False] * len(poses)
@@ -486,10 +527,16 @@ class Footprint:
 
     def _fits_turn(self, x: float, y: float, yaw0: float, yaw1: float, backwards: bool = False) -> bool:
         fp = self.turning
-        if fp._safe_at(x, y):
-            return True
         back = -fp.back if backwards else fp.back
         dx, dy = back * math.cos(yaw0), back * math.sin(yaw0)
+        if fp._body is not None:
+            got = [fp._body.turns(x, y, yaws, None if fp is self else (dx, dy)) for yaws in self._turns(yaw0, yaw1)]
+            if False in got:
+                return False
+            if None not in got:
+                return self.blade is None or self.blade.off_turning(x, y, yaw0, yaw1, dx, dy)
+        if fp._safe_at(x, y):
+            return True
         if self.blade is not None and not self.blade.off_turning(x, y, yaw0, yaw1, dx, dy):
             return False
         for yaws in self._turns(yaw0, yaw1):
