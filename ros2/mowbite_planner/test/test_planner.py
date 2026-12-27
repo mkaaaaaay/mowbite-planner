@@ -22,7 +22,7 @@ from shapely.prepared import prep
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 
 from mowbite_planner import (PlannerConfig, PlanningError, Pose2D, bodyfit, config, footprint, handover,  # noqa: E402
-                             normalize_angle, plan_coverage, planner, quaternion_to_yaw, rounds, space,
+                             native, normalize_angle, plan_coverage, planner, quaternion_to_yaw, rounds, space,
                              swept_area, transit, yaw_to_quaternion)
 from mowbite_planner.maneuvers import (CORNER_ANGLE, MAX_ARC_STEP, arc_towards, bulb_turn, connect,  # noqa: E402
                                        drive_polyline, dubins, join, omega, path_length, plan_turn, same_position,
@@ -1255,12 +1255,14 @@ def test_loop_repair_at_short_places(monkeypatch):
                                  'spans': {}}
 
     unmowed = {}
-    route = types.SimpleNamespace(segments=[], loop_side={}, loops_on=lambda ends: {}, loops_back=back.append,
+    route = types.SimpleNamespace(cfg=None, segments=[], loop_side={}, loops_on=lambda ends: {},
+                                  loops_back=back.append,
                                   loops_in=lambda places: asked.append(places) or ({0: []} if places else {}))
     monkeypatch.setattr(loopfit, '_fit_body', fit_body)
     monkeypatch.setattr(loopfit, '_assemble', lambda segments: (['in'], []))
     monkeypatch.setattr(loopfit, '_round_corners', lambda route, poses, segments: (poses, segments))
     monkeypatch.setattr(loopfit, '_loop_ends', lambda *args: {})
+    monkeypatch.setattr(loopfit, 'left_more', lambda cfg, old, new, free: float('nan'))  # (from all of both)
     monkeypatch.setattr(loopfit, '_unmowed', lambda route, poses, segments, free: types.SimpleNamespace(
         area=unmowed[poses[0]]))
     for gain, kept in ((0.02, True), (0.005, False)):
@@ -2717,6 +2719,7 @@ def test_body_fit_ends_before(monkeypatch, lead):
     to where it would end, the body checked (from the path to the dock mower_logic doesn't check it), else to another
     of those (FIT_SPOTS). Where none fits (nothing but the path does near the end here) it says where it ends
     (unchecked, a warning). mop_up off: a move of its after the loop would end the path."""
+    monkeypatch.setattr(native, 'LIB', None)  # (it knows nothing of bad)
     cfg = PlannerConfig(**dict(MOWER, **NX60I, angle=0.0, perimeter_order='last', mop_up=False))
     lawn, dock = rect(0, 0, 10, 6), (5, -0.3, 0.0)
     # (nor the loops' repairs, loopfit.fit_rings: the loops as planned; nor the way on from where they end)
