@@ -168,13 +168,14 @@ class _Window(_Raster):
         self.exit = out = self.raster(exits) & self.inner
         self.rim = out & ~(numpy.roll(out, KEY, 0) & numpy.roll(out, -KEY, 0) & numpy.roll(out, KEY, 1) &
                            numpy.roll(out, -KEY, 1))
-        self.left = numpy.zeros(self.shape)  # m2 still to mow in each cell, and whether it's this square's
+        self.each = cell  # m2 a point still to mow is
+        self.left = numpy.zeros(self.shape)  # those points in each cell, and whether it's this square's
         self.mine = numpy.zeros(self.shape, bool)
         for xy, whole in ((every, True), (pts, False)):
             ij = numpy.rint((xy - self.at) / CELL).astype(int)
             ij = ij[((ij >= 0) & (ij < self.shape)).all(1)]
             if whole:
-                numpy.add.at(self.left, (ij[:, 0], ij[:, 1]), cell)
+                numpy.add.at(self.left, (ij[:, 0], ij[:, 1]), 1.0)
             else:
                 self.mine[ij[:, 0], ij[:, 1]] = True
         r = 0.5 * cfg.mower_width / CELL
@@ -184,11 +185,13 @@ class _Window(_Raster):
         self.gain = self._gains(self.left)
 
     def _gains(self, left: numpy.ndarray) -> numpy.ndarray:
-        """m2 left under the blade with its middle on each cell."""
+        """m2 left under the blade with its middle on each cell (whole points: places worth the same are worth the same
+        to the bit, on the mower's arm64 as on a PC, not what's left of the rounding picks one)."""
         n, m = left.shape
         mask = numpy.zeros((n, m))
         mask[self.disc[:, 0] % n, self.disc[:, 1] % m] = 1.0
-        return numpy.fft.irfft2(numpy.fft.rfft2(left) * numpy.conj(numpy.fft.rfft2(mask)), (n, m))
+        points = numpy.fft.irfft2(numpy.fft.rfft2(left) * numpy.conj(numpy.fft.rfft2(mask)), (n, m))
+        return self.each * numpy.rint(points)
 
     def under(self, x, y, h) -> Tuple[numpy.ndarray, numpy.ndarray]:
         """The cell the blade's middle is in at each state."""
@@ -211,7 +214,7 @@ class _Window(_Raster):
         c, d = ii.max() + 2 * r + 1, jj.max() + 2 * r + 1
         part = self._gains(self.left[a:c, b:d])
         self.gain[a + r:c - r, b + r:d - r] = part[r:-r, r:-r]
-        return float(before - self.left.sum())
+        return self.each * float(before - self.left.sum())
 
 
 class Search:

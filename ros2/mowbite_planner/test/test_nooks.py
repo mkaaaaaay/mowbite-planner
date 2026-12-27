@@ -115,6 +115,20 @@ def test_raster_is_the_body():
     assert not (numpy.array(small.fit(poses)) & kit.inside(poses) & ~said).sum() > 20
 
 
+def test_worth_the_same_to_the_bit(monkeypatch):
+    """What's left under the blade is whole points: the FFT's rounding, another one on arm64, picks no other goal."""
+    w = nooks._Window.__new__(nooks._Window)
+    k = numpy.arange(-4, 5)
+    w.each, w.disc = 0.0004, numpy.argwhere(k[:, None] ** 2 + k[None, :] ** 2 <= 16) - 4
+    rng = numpy.random.RandomState(2)
+    left = rng.randint(0, 3, (90, 75)).astype(float)
+    got = w._gains(left)
+    assert got[40, 30] == w.each * left[36:45, 26:35][w.disc[:, 0] + 4, w.disc[:, 1] + 4].sum()
+    back = numpy.fft.irfft2
+    monkeypatch.setattr(numpy.fft, 'irfft2', lambda *a: back(*a) + rng.uniform(-1e-9, 1e-9, left.shape))
+    assert (w._gains(left) == got).all()
+
+
 def test_bad_state_not_gone_to_again():
     """A state the body doesn't fit at after all: said, and closed from then on; what it leads on to is cut off."""
     kit = kit_of(box(0, 0, 3, 2))
